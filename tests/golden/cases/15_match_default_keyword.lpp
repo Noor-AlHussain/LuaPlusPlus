@@ -1,0 +1,7 @@
+FOR v = 1, 4 DO
+    MATCH v
+        CASE 1 PRINT "one"
+        CASE 2 PRINT "two"
+        DEFAULT PRINT "other"
+    END
+END

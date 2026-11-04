@@ -1,0 +1,1149 @@
+-- utils/pool.lpp
+-- Lua++ Object Pooling System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 16
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Static().field crashes → store in var first
+--
+-- Classes:
+--   ObjectPool      -- fixed-capacity pool with free-list
+--   PoolManager     -- registry of named pools
+--   SparseSet       -- O(1) add/remove/iterate dense storage
+--   FreeList        -- intrusive free-list allocator
+--   ReuseQueue      -- FIFO recycle queue
+--   ComponentPool   -- typed component storage (ECS helper)
+--   MemoryStats     -- pool usage tracking
+
+-- ============================================================
+-- OBJECT POOL
+-- Pre-allocates N objects; acquire/release without GC
+-- ============================================================
+
+Class ObjectPool
+  var objects    = nil
+  var free_ids   = nil
+  var capacity   = 0
+  var active     = 0
+  var factory    = nil
+  var on_acquire = nil
+  var on_release = nil
+  var name       = "pool"
+
+  var total_acquired = 0
+  var total_released = 0
+
+  func init(pool_name, cap, factory_fn)
+    self.name      = pool_name  ?? "pool"
+    self.capacity  = cap        ?? 64
+    self.factory   = factory_fn
+    self.objects   = {}
+    self.free_ids  = Array()
+    self.active    = 0
+    self.on_acquire = nil
+    self.on_release = nil
+    -- Pre-fill free list (ids 1..capacity)
+    var i = self.capacity
+    WHILE i >= 1 DO
+      push(self.free_ids, i)
+      i -= 1
+    END
+    -- Pre-allocate objects
+    FOR idx = 1, self.capacity DO
+      if factory_fn ~= nil then
+        self.objects[idx] = factory_fn()
+      else
+        self.objects[idx] = {}
+      end
+    END
+  end
+
+  func acquire()
+    if len(self.free_ids) == 0 then return nil end
+    var id  = pop(self.free_ids)
+    var obj = self.objects[id]
+    if obj == nil then obj = {} end
+    obj._pool_id     = id
+    obj._pool_active = true
+    self.active         += 1
+    self.total_acquired += 1
+    if self.on_acquire ~= nil then
+      self.on_acquire(obj)
+    end
+    return obj
+  end
+
+  func release(obj)
+    if obj == nil then return end
+    if obj._pool_active == false then return end
+    var id = obj._pool_id
+    if id == nil then return end
+    obj._pool_active    = false
+    self.objects[id]    = obj
+    push(self.free_ids, id)
+    self.active         -= 1
+    self.total_released += 1
+    if self.on_release ~= nil then
+      self.on_release(obj)
+    end
+  end
+
+  func releaseAll()
+    self.free_ids = Array()
+    self.active   = 0
+    var i = self.capacity
+    WHILE i >= 1 DO
+      if self.objects[i] ~= nil then
+        self.objects[i]._pool_active = false
+      end
+      push(self.free_ids, i)
+      i -= 1
+    END
+  end
+
+  func isFull()
+    return len(self.free_ids) == 0
+  end
+
+  func isEmpty()
+    return self.active == 0
+  end
+
+  func available()
+    return len(self.free_ids)
+  end
+
+  func getActive()
+    return self.active
+  end
+
+  func getCapacity()
+    return self.capacity
+  end
+
+  func utilizationPct()
+    if self.capacity == 0 then return 0 end
+    return (self.active * 100) / self.capacity
+  end
+
+  func onAcquire(fn)
+    self.on_acquire = fn
+  end
+
+  func onRelease(fn)
+    self.on_release = fn
+  end
+
+  func forEachActive(fn)
+    FOR i = 1, self.capacity DO
+      var obj = self.objects[i]
+      if obj ~= nil and obj._pool_active == true then
+        fn(obj)
+      end
+    END
+  end
+
+  func getById(id)
+    if id < 1 or id > self.capacity then return nil end
+    return self.objects[id]
+  end
+
+  func resize(new_cap)
+    if new_cap <= self.capacity then return end
+    var i = self.capacity + 1
+    WHILE i <= new_cap DO
+      if self.factory ~= nil then
+        self.objects[i] = self.factory()
+      else
+        self.objects[i] = {}
+      end
+      push(self.free_ids, i)
+      i += 1
+    END
+    self.capacity = new_cap
+  end
+
+  func dump()
+    PRINT f"ObjectPool '{self.name}': {self.active}/{self.capacity} active"
+  end
+end
+
+-- ============================================================
+-- POOL MANAGER
+-- Registry of named ObjectPools
+-- ============================================================
+
+Class PoolManager
+  var pools   = nil
+
+  func init()
+    self.pools = {}
+  end
+
+  func createPool(pool_name, capacity, factory_fn)
+    var p = ObjectPool()
+    p:init(pool_name, capacity, factory_fn)
+    self.pools[pool_name] = p
+    return p
+  end
+
+  func getPool(pool_name)
+    return self.pools[pool_name]
+  end
+
+  func acquire(pool_name)
+    var p = self.pools[pool_name]
+    if p == nil then return nil end
+    return p:acquire()
+  end
+
+  func release(pool_name, obj)
+    var p = self.pools[pool_name]
+    if p == nil then return end
+    p:release(obj)
+  end
+
+  func releaseAll(pool_name)
+    var p = self.pools[pool_name]
+    if p == nil then return end
+    p:releaseAll()
+  end
+
+  func removePool(pool_name)
+    self.pools[pool_name] = nil
+  end
+
+  func hasPool(pool_name)
+    return self.pools[pool_name] ~= nil
+  end
+
+  func getStats(pool_name)
+    var p = self.pools[pool_name]
+    if p == nil then return nil end
+    return {total_acquired = p.total_acquired,
+            total_released = p.total_released,
+            active         = p.active,
+            capacity       = p.capacity}
+  end
+
+  func totalActive()
+    var total = 0
+    FOR k, p IN self.pools DO
+      total += p:getActive()
+    END
+    return total
+  end
+
+  func poolCount()
+    var count = 0
+    FOR k, p IN self.pools DO
+      count += 1
+    END
+    return count
+  end
+
+  func dumpAll()
+    PRINT "[PoolManager]"
+    FOR k, p IN self.pools DO
+      p:dump()
+    END
+  end
+end
+
+-- ============================================================
+-- SPARSE SET
+-- O(1) add/remove; dense iteration; keys are positive ints
+-- Stores dense array + sparse index array (offset by 1)
+-- ============================================================
+
+Class SparseSet
+  var dense      = nil
+  var dense_data = nil
+  var sparse     = nil
+  var size_val   = 0
+  var max_id     = 1024
+
+  func init(max_capacity)
+    self.max_id     = max_capacity ?? 1024
+    self.dense      = Array()
+    self.dense_data = Array()
+    self.sparse     = {}
+    self.size_val   = 0
+  end
+
+  func add(id, data)
+    if id < 1 or id > self.max_id then return false end
+    if self.sparse[id] ~= nil then return false end
+    self.size_val += 1
+    push(self.dense, id)
+    push(self.dense_data, data)
+    self.sparse[id] = self.size_val
+    return true
+  end
+
+  func remove(id)
+    if self.sparse[id] == nil then return false end
+    var idx      = self.sparse[id]
+    var last_idx = self.size_val
+    if idx ~= last_idx then
+      -- Swap with last
+      var last_id   = self.dense[last_idx]
+      var last_data = self.dense_data[last_idx]
+      self.dense[idx]      = last_id
+      self.dense_data[idx] = last_data
+      self.sparse[last_id] = idx
+    end
+    -- Remove last slot
+    var new_dense = Array()
+    var new_data  = Array()
+    FOR i = 1, self.size_val - 1 DO
+      push(new_dense, self.dense[i])
+      push(new_data,  self.dense_data[i])
+    END
+    self.dense      = new_dense
+    self.dense_data = new_data
+    self.sparse[id] = nil
+    self.size_val  -= 1
+    return true
+  end
+
+  func has(id)
+    return self.sparse[id] ~= nil
+  end
+
+  func get(id)
+    var idx = self.sparse[id]
+    if idx == nil then return nil end
+    return self.dense_data[idx]
+  end
+
+  func set(id, data)
+    var idx = self.sparse[id]
+    if idx == nil then return false end
+    self.dense_data[idx] = data
+    return true
+  end
+
+  func forEach(fn)
+    FOR i = 1, self.size_val DO
+      fn(self.dense[i], self.dense_data[i])
+    END
+  end
+
+  func getAll()
+    return self.dense
+  end
+
+  func size()
+    return self.size_val
+  end
+
+  func isEmpty()
+    return self.size_val == 0
+  end
+
+  func clear()
+    self.dense      = Array()
+    self.dense_data = Array()
+    self.sparse     = {}
+    self.size_val   = 0
+  end
+
+  func toArray()
+    var arr = Array()
+    FOR i = 1, self.size_val DO
+      push(arr, {id=self.dense[i], data=self.dense_data[i]})
+    END
+    return arr
+  end
+
+  func dump()
+    PRINT f"SparseSet: {self.size_val} elements (max={self.max_id})"
+  end
+end
+
+-- ============================================================
+-- FREE LIST
+-- Intrusive linked free-list for manual memory management
+-- ============================================================
+
+Class FreeList
+  var slots     = nil
+  var free_head = 1
+  var capacity  = 0
+  var used      = 0
+
+  func init(cap)
+    self.capacity  = cap ?? 64
+    self.slots     = {}
+    self.free_head = 1
+    self.used      = 0
+    -- Initialize free chain: slot[i].next = i+1
+    FOR i = 1, self.capacity DO
+      if i < self.capacity then
+        self.slots[i] = {data=nil, next=i+1, free=true}
+      else
+        self.slots[i] = {data=nil, next=0, free=true}
+      end
+    END
+  end
+
+  func alloc(data)
+    if self.free_head == 0 then return -1 end
+    var id         = self.free_head
+    var slot       = self.slots[id]
+    self.free_head = slot.next
+    slot.data      = data
+    slot.free      = false
+    self.used     += 1
+    return id
+  end
+
+  func free(id)
+    if id < 1 or id > self.capacity then return false end
+    var slot = self.slots[id]
+    if slot.free then return false end
+    slot.data      = nil
+    slot.free      = true
+    slot.next      = self.free_head
+    self.free_head = id
+    self.used     -= 1
+    return true
+  end
+
+  func get(id)
+    if id < 1 or id > self.capacity then return nil end
+    var slot = self.slots[id]
+    if slot.free then return nil end
+    return slot.data
+  end
+
+  func set(id, data)
+    if id < 1 or id > self.capacity then return false end
+    var slot = self.slots[id]
+    if slot.free then return false end
+    slot.data = data
+    return true
+  end
+
+  func isValid(id)
+    if id < 1 or id > self.capacity then return false end
+    return self.slots[id].free == false
+  end
+
+  func freeAll()
+    self.free_head = 1
+    self.used      = 0
+    FOR i = 1, self.capacity DO
+      var slot = self.slots[i]
+      slot.data = nil
+      slot.free = true
+      if i < self.capacity then slot.next = i + 1 else slot.next = 0 end
+    END
+  end
+
+  func getUsed()
+    return self.used
+  end
+
+  func getCapacity()
+    return self.capacity
+  end
+
+  func getAvailable()
+    return self.capacity - self.used
+  end
+
+  func isFull()
+    return self.free_head == 0
+  end
+
+  func forEach(fn)
+    FOR i = 1, self.capacity DO
+      var slot = self.slots[i]
+      if slot.free == false then
+        fn(i, slot.data)
+      end
+    END
+  end
+
+  func dump()
+    PRINT f"FreeList: {self.used}/{self.capacity} used, head={self.free_head}"
+  end
+end
+
+-- ============================================================
+-- REUSE QUEUE
+-- FIFO pool: recycle objects in order they were released
+-- ============================================================
+
+Class ReuseQueue
+  var available = nil
+  var factory   = nil
+  var total     = 0
+  var in_use    = 0
+  var max_size  = 256
+
+  func init(factory_fn, max_sz)
+    self.available = Array()
+    self.factory   = factory_fn
+    self.total     = 0
+    self.in_use    = 0
+    self.max_size  = max_sz ?? 256
+  end
+
+  func acquire()
+    if len(self.available) > 0 then
+      var obj = self.available[1]
+      var nw  = Array()
+      var n   = len(self.available)
+      FOR i = 2, n DO
+        push(nw, self.available[i])
+      END
+      self.available = nw
+      self.in_use   += 1
+      return obj
+    end
+    -- Grow
+    if self.total >= self.max_size then return nil end
+    var obj = nil
+    if self.factory ~= nil then
+      obj = self.factory()
+    else
+      obj = {}
+    end
+    self.total  += 1
+    self.in_use += 1
+    return obj
+  end
+
+  func release(obj)
+    if obj == nil then return end
+    if len(self.available) >= self.max_size then return end
+    push(self.available, obj)
+    self.in_use -= 1
+  end
+
+  func releaseAll(active_list)
+    if active_list == nil then return end
+    var n = len(active_list)
+    FOR i = 1, n DO
+      self:release(active_list[i])
+    END
+  end
+
+  func available_count()
+    return len(self.available)
+  end
+
+  func getInUse()
+    return self.in_use
+  end
+
+  func getTotal()
+    return self.total
+  end
+
+  func clear()
+    self.available = Array()
+    self.total     = 0
+    self.in_use    = 0
+  end
+
+  func dump()
+    PRINT f"ReuseQueue: {self.in_use} in use, {len(self.available)} available, {self.total} total"
+  end
+end
+
+-- ============================================================
+-- COMPONENT POOL
+-- ECS-style component storage: entity_id -> component_data
+-- ============================================================
+
+Class ComponentPool
+  var components = nil
+  var entity_ids = nil
+  var count      = 0
+  var comp_type  = ""
+
+  func init(type_name)
+    self.components = {}
+    self.entity_ids = Array()
+    self.count      = 0
+    self.comp_type  = type_name ?? "component"
+  end
+
+  func add(entity_id, data)
+    if entity_id < 1 then return false end
+    if self.components[entity_id] ~= nil then
+      self.components[entity_id] = data
+      return true
+    end
+    self.components[entity_id] = data
+    push(self.entity_ids, entity_id)
+    self.count += 1
+    return true
+  end
+
+  func remove(entity_id)
+    if self.components[entity_id] == nil then return false end
+    self.components[entity_id] = nil
+    -- Rebuild entity list
+    var nw = Array()
+    var n  = len(self.entity_ids)
+    FOR i = 1, n DO
+      if self.entity_ids[i] ~= entity_id then
+        push(nw, self.entity_ids[i])
+      end
+    END
+    self.entity_ids = nw
+    self.count     -= 1
+    return true
+  end
+
+  func get(entity_id)
+    return self.components[entity_id]
+  end
+
+  func has(entity_id)
+    return self.components[entity_id] ~= nil
+  end
+
+  func update(entity_id, data)
+    if self.components[entity_id] == nil then return false end
+    self.components[entity_id] = data
+    return true
+  end
+
+  func forEach(fn)
+    var n = len(self.entity_ids)
+    FOR i = 1, n DO
+      var eid  = self.entity_ids[i]
+      var data = self.components[eid]
+      if data ~= nil then
+        fn(eid, data)
+      end
+    END
+  end
+
+  func getEntities()
+    return self.entity_ids
+  end
+
+  func size()
+    return self.count
+  end
+
+  func clear()
+    self.components = {}
+    self.entity_ids = Array()
+    self.count      = 0
+  end
+
+  func dump()
+    PRINT f"ComponentPool '{self.comp_type}': {self.count} components"
+  end
+end
+
+-- ============================================================
+-- MEMORY STATS
+-- Tracks allocation stats across multiple pools
+-- ============================================================
+
+Class MemoryStats
+  var pools      = nil
+  var peak_usage = 0
+  var total_allocs = 0
+  var total_frees  = 0
+
+  func init()
+    self.pools       = {}
+    self.peak_usage  = 0
+    self.total_allocs = 0
+    self.total_frees  = 0
+  end
+
+  func track(pool_name, pool_ref)
+    self.pools[pool_name] = pool_ref
+  end
+
+  func recordAlloc(count)
+    count = count ?? 1
+    self.total_allocs += count
+    var cur = self.total_allocs - self.total_frees
+    if cur > self.peak_usage then self.peak_usage = cur end
+  end
+
+  func recordFree(count)
+    self.total_frees += (count ?? 1)
+  end
+
+  func getInUse()
+    return self.total_allocs - self.total_frees
+  end
+
+  func getPeak()
+    return self.peak_usage
+  end
+
+  func getTotal()
+    var total = 0
+    FOR k, p IN self.pools DO
+      total += p:getActive()
+    END
+    return total
+  end
+
+  func reset()
+    self.total_allocs = 0
+    self.total_frees  = 0
+    self.peak_usage   = 0
+  end
+
+  func dump()
+    PRINT "[MemoryStats]"
+    PRINT f"  allocs={self.total_allocs} frees={self.total_frees}"
+    PRINT f"  in_use={self:getInUse()} peak={self.peak_usage}"
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST -- Run: ./lua++ src/libraries/utils/pool.lpp
+-- ============================================================
+
+PRINT "=== Object Pool Island Test (Part 16) ==="
+PRINT ""
+
+var passed = 0
+var failed = 0
+
+func check(label, cond)
+  if cond then
+    PRINT f"  [PASS] {label}"
+    passed += 1
+  else
+    PRINT f"  [FAIL] {label}"
+    failed += 1
+  end
+end
+
+-- Test 1: ObjectPool basic acquire/release
+PRINT "-- ObjectPool --"
+var pool = ObjectPool()
+pool:init("bullets", 8, func()
+  return {x=0, y=0, active=false, speed=0}
+end)
+
+check("pool capacity 8",      pool:getCapacity() == 8)
+check("pool available 8",     pool:available() == 8)
+check("pool active 0",        pool:getActive() == 0)
+check("pool not full",        pool:isFull() == false)
+check("pool is empty",        pool:isEmpty())
+
+var b1 = pool:acquire()
+check("acquire not nil",      b1 ~= nil)
+check("active 1",             pool:getActive() == 1)
+check("available 7",          pool:available() == 7)
+check("has pool id",          b1._pool_id ~= nil)
+check("marked active",        b1._pool_active == true)
+
+var b2 = pool:acquire()
+var b3 = pool:acquire()
+check("active 3",             pool:getActive() == 3)
+
+pool:release(b1)
+check("active 2 after release", pool:getActive() == 2)
+check("marked inactive",        b1._pool_active == false)
+check("available 6",            pool:available() == 6)
+
+-- Test 2: Pool fill to capacity
+PRINT ""
+PRINT "-- Pool Capacity --"
+var small = ObjectPool()
+small:init("small", 4, nil)
+var s1 = small:acquire()
+var s2 = small:acquire()
+var s3 = small:acquire()
+var s4 = small:acquire()
+check("pool full",          small:isFull())
+var s5 = small:acquire()
+check("acquire when full nil", s5 == nil)
+
+small:release(s1)
+check("not full after release", small:isFull() == false)
+var s6 = small:acquire()
+check("can acquire after release", s6 ~= nil)
+
+-- Test 3: releaseAll
+PRINT ""
+PRINT "-- releaseAll --"
+pool:releaseAll()
+check("all released",       pool:getActive() == 0)
+check("all available",      pool:available() == pool:getCapacity())
+
+-- Test 4: forEachActive
+PRINT ""
+PRINT "-- forEachActive --"
+var fa_pool = ObjectPool()
+fa_pool:init("test", 10, nil)
+var a1 = fa_pool:acquire()
+var a2 = fa_pool:acquire()
+var a3 = fa_pool:acquire()
+a1.tag = "x"
+a2.tag = "y"
+a3.tag = "z"
+var tag_count = 0
+fa_pool:forEachActive(func(obj)
+  tag_count += 1
+end)
+check("forEachActive 3",    tag_count == 3)
+
+-- Test 5: onAcquire / onRelease callbacks
+PRINT ""
+PRINT "-- Callbacks --"
+var cb_pool = ObjectPool()
+cb_pool:init("cb", 4, nil)
+var acq_count = 0
+var rel_count = 0
+cb_pool:onAcquire(func(obj) acq_count += 1 end)
+cb_pool:onRelease(func(obj) rel_count += 1 end)
+
+var cb1 = cb_pool:acquire()
+var cb2 = cb_pool:acquire()
+check("onAcquire 2x",       acq_count == 2)
+cb_pool:release(cb1)
+check("onRelease 1x",       rel_count == 1)
+
+-- Test 6: utilizationPct
+PRINT ""
+PRINT "-- Utilization --"
+var ut_pool = ObjectPool()
+ut_pool:init("util", 10, nil)
+ut_pool:acquire()
+ut_pool:acquire()
+ut_pool:acquire()
+ut_pool:acquire()
+ut_pool:acquire()
+check("utilization 50%",    ut_pool:utilizationPct() == 50)
+
+-- Test 7: getById
+PRINT ""
+PRINT "-- getById --"
+var gb_pool = ObjectPool()
+gb_pool:init("getby", 5, nil)
+var gb1 = gb_pool:acquire()
+var gid = gb1._pool_id
+var got = gb_pool:getById(gid)
+check("getById works",      got ~= nil)
+check("getById same",       got._pool_id == gid)
+
+-- Test 8: Pool resize
+PRINT ""
+PRINT "-- Resize --"
+var rs_pool = ObjectPool()
+rs_pool:init("resize", 4, nil)
+check("before resize cap",  rs_pool:getCapacity() == 4)
+rs_pool:resize(8)
+check("after resize cap",   rs_pool:getCapacity() == 8)
+check("new slots available",rs_pool:available() == 8)
+
+-- Test 9: PoolManager
+PRINT ""
+PRINT "-- PoolManager --"
+var pm = PoolManager()
+pm:init()
+
+pm:createPool("particles", 20, func() return {x=0, y=0, life=1} end)
+pm:createPool("enemies",   10, func() return {hp=100, x=0}       end)
+
+check("pm has particles",   pm:hasPool("particles"))
+check("pm has enemies",     pm:hasPool("enemies"))
+check("pm pool count",      pm:poolCount() == 2)
+
+var p1 = pm:acquire("particles")
+var p2 = pm:acquire("particles")
+check("pm acquire",         p1 ~= nil and p2 ~= nil)
+check("pm total active",    pm:totalActive() == 2)
+
+pm:release("particles", p1)
+check("pm release",         pm:totalActive() == 1)
+
+pm:releaseAll("particles")
+check("pm releaseAll",      pm:totalActive() == 0)
+
+var pm_stats = pm:getStats("particles")
+check("pm stats not nil",   pm_stats ~= nil)
+check("pm stats acquired",  pm_stats.total_acquired >= 2)
+check("pm stats released",  pm_stats.total_released >= 1)
+
+pm:removePool("enemies")
+check("pm remove",          pm:hasPool("enemies") == false)
+
+-- Test 10: SparseSet
+PRINT ""
+PRINT "-- SparseSet --"
+var ss = SparseSet()
+ss:init(100)
+
+check("ss empty",           ss:isEmpty())
+check("ss size 0",          ss:size() == 0)
+
+ss:add(1,  {name="player"})
+ss:add(5,  {name="enemy1"})
+ss:add(10, {name="enemy2"})
+
+check("ss size 3",          ss:size() == 3)
+check("ss has 1",           ss:has(1))
+check("ss has 5",           ss:has(5))
+check("ss not has 3",       ss:has(3) == false)
+
+var got5 = ss:get(5)
+check("ss get",             got5.name == "enemy1")
+
+ss:set(5, {name="boss"})
+var boss = ss:get(5)
+check("ss set",             boss.name == "boss")
+
+ss:remove(5)
+check("ss remove",          ss:has(5) == false)
+check("ss size 2",          ss:size() == 2)
+
+var forEach_count = 0
+ss:forEach(func(id, data)
+  forEach_count += 1
+end)
+check("ss forEach",         forEach_count == 2)
+
+ss:clear()
+check("ss clear",           ss:isEmpty())
+
+-- Test 11: SparseSet rejects bad ids
+PRINT ""
+PRINT "-- SparseSet Bounds --"
+var ss2 = SparseSet()
+ss2:init(10)
+var ok = ss2:add(1000, {})
+check("ss rejects over max", ok == false)
+check("ss size still 0",     ss2:size() == 0)
+
+-- Test 12: FreeList
+PRINT ""
+PRINT "-- FreeList --"
+var fl = FreeList()
+fl:init(8)
+
+check("fl capacity 8",    fl:getCapacity() == 8)
+check("fl available 8",   fl:getAvailable() == 8)
+check("fl not full",      fl:isFull() == false)
+
+var fid1 = fl:alloc({name="obj1"})
+var fid2 = fl:alloc({name="obj2"})
+var fid3 = fl:alloc({name="obj3"})
+
+check("fl alloc returns id",  fid1 >= 1)
+check("fl used 3",            fl:getUsed() == 3)
+check("fl available 5",       fl:getAvailable() == 5)
+
+var obj2 = fl:get(fid2)
+check("fl get",               obj2.name == "obj2")
+
+check("fl isValid",           fl:isValid(fid1))
+fl:free(fid2)
+check("fl freed invalid",     fl:isValid(fid2) == false)
+check("fl used 2",            fl:getUsed() == 2)
+
+-- Free slot can be reused
+var fid4 = fl:alloc({name="obj4"})
+check("fl reuses slot",       fl:getUsed() == 3)
+
+fl:freeAll()
+check("fl freeAll",           fl:getUsed() == 0)
+check("fl all available",     fl:getAvailable() == 8)
+
+-- Test 13: FreeList set
+fl:alloc({val=10})
+var fl_id = fl:alloc({val=20})
+fl:set(fl_id, {val=99})
+var fl_got = fl:get(fl_id)
+check("fl set value",         fl_got.val == 99)
+
+-- Test 14: FreeList forEach
+PRINT ""
+PRINT "-- FreeList forEach --"
+var fl2 = FreeList()
+fl2:init(6)
+fl2:alloc({v=1})
+fl2:alloc({v=2})
+fl2:alloc({v=3})
+var fl_sum = 0
+fl2:forEach(func(id, data)
+  fl_sum += data.v
+end)
+check("fl forEach sum 6",     fl_sum == 6)
+
+-- Test 15: ReuseQueue
+PRINT ""
+PRINT "-- ReuseQueue --"
+var rq = ReuseQueue()
+rq:init(func() return {hp=100, x=0, y=0} end, 10)
+
+var rq1 = rq:acquire()
+var rq2 = rq:acquire()
+var rq3 = rq:acquire()
+check("rq acquire 3",         rq1 ~= nil and rq2 ~= nil)
+check("rq total 3",           rq:getTotal() == 3)
+check("rq in_use 3",          rq:getInUse() == 3)
+
+rq:release(rq1)
+check("rq release",           rq:getInUse() == 2)
+check("rq available 1",       rq:available_count() == 1)
+
+var rq4 = rq:acquire()
+check("rq reuses released",   rq4 == rq1)
+check("rq total still 3",     rq:getTotal() == 3)
+
+rq:clear()
+check("rq clear",             rq:getTotal() == 0)
+
+-- Test 16: ReuseQueue max size
+PRINT ""
+PRINT "-- ReuseQueue Limits --"
+var rq_sm = ReuseQueue()
+rq_sm:init(nil, 3)
+rq_sm:acquire()
+rq_sm:acquire()
+rq_sm:acquire()
+var rq_nil = rq_sm:acquire()
+check("rq max size nil",      rq_nil == nil)
+
+-- Test 17: ComponentPool
+PRINT ""
+PRINT "-- ComponentPool --"
+var cp = ComponentPool()
+cp:init("Position")
+
+check("cp empty",             cp:size() == 0)
+
+cp:add(1, {x=10, y=20})
+cp:add(2, {x=30, y=40})
+cp:add(5, {x=50, y=60})
+
+check("cp size 3",            cp:size() == 3)
+check("cp has 1",             cp:has(1))
+check("cp has 5",             cp:has(5))
+check("cp no 3",              cp:has(3) == false)
+
+var pos1 = cp:get(1)
+check("cp get 1",             pos1.x == 10 and pos1.y == 20)
+
+cp:update(2, {x=99, y=99})
+var pos2 = cp:get(2)
+check("cp update",            pos2.x == 99)
+
+cp:remove(2)
+check("cp remove",            cp:has(2) == false)
+check("cp size 2",            cp:size() == 2)
+
+var cp_sum = 0
+cp:forEach(func(eid, data)
+  cp_sum += data.x
+end)
+check("cp forEach sum",       cp_sum == 60)
+
+var ents = cp:getEntities()
+check("cp getEntities",       len(ents) == 2)
+
+cp:clear()
+check("cp clear",             cp:size() == 0)
+
+-- Test 18: MemoryStats
+PRINT ""
+PRINT "-- MemoryStats --"
+var ms = MemoryStats()
+ms:init()
+
+ms:recordAlloc(5)
+ms:recordAlloc(3)
+ms:recordFree(2)
+check("ms in_use 6",          ms:getInUse() == 6)
+check("ms peak 8",            ms:getPeak() == 8)
+
+ms:recordFree(6)
+check("ms in_use 0",          ms:getInUse() == 0)
+check("ms peak still 8",      ms:getPeak() == 8)
+
+ms:reset()
+check("ms reset in_use",      ms:getInUse() == 0)
+check("ms reset peak",        ms:getPeak() == 0)
+
+-- Test 19: Cross-system test
+PRINT ""
+PRINT "-- Cross-System --"
+var pm2 = PoolManager()
+pm2:init()
+pm2:createPool("items", 16, func() return {id=0, type="", value=0} end)
+
+var items = Array()
+FOR i = 1, 5 DO
+  var it = pm2:acquire("items")
+  it.id    = i
+  it.type  = "coin"
+  it.value = i * 10
+  push(items, it)
+END
+check("cross 5 acquired",     pm2:totalActive() == 5)
+
+-- Release half
+FOR i = 1, 2 DO
+  pm2:release("items", items[i])
+END
+check("cross 3 active",       pm2:totalActive() == 3)
+
+var pm2_st = pm2:getStats("items")
+check("cross stats acquired", pm2_st.total_acquired == 5)
+check("cross stats released", pm2_st.total_released == 2)
+
+-- Test 20: SparseSet + ComponentPool integration
+PRINT ""
+PRINT "-- Integration --"
+var ss3  = SparseSet()
+ss3:init(50)
+var pos_pool = ComponentPool()
+pos_pool:init("pos")
+var vel_pool = ComponentPool()
+vel_pool:init("vel")
+
+FOR eid = 1, 5 DO
+  ss3:add(eid, {alive=true})
+  pos_pool:add(eid, {x=eid*10, y=0})
+  vel_pool:add(eid, {vx=1, vy=0})
+END
+
+check("integration 5 entities", ss3:size() == 5)
+check("integration pos pool",   pos_pool:size() == 5)
+
+var moved = 0
+ss3:forEach(func(eid, data)
+  var pos = pos_pool:get(eid)
+  var vel = vel_pool:get(eid)
+  if pos ~= nil and vel ~= nil then
+    pos.x += vel.vx
+    pos.y += vel.vy
+    moved += 1
+  end
+end)
+check("integration moved all",   moved == 5)
+var p1_check = pos_pool:get(1)
+check("integration pos updated", p1_check.x == 11)
+
+-- Final summary
+PRINT ""
+PRINT f"Results: {passed} passed, {failed} failed"
+if failed == 0 then
+  PRINT "All pool tests passed!"
+else
+  PRINT f"WARNING: {failed} test(s) failed"
+end

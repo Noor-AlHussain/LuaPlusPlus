@@ -1,0 +1,3 @@
+-- expect: LPP1001 line=2-3 opener=2
+var x = (1 + 2
+PRINT(x)

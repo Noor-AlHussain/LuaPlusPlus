@@ -1,0 +1,10 @@
+Class Counter
+    static var total = 0
+    static func increment()
+        Counter.total = Counter.total + 1
+        return Counter.total
+    end
+end
+PRINT Counter.increment()
+PRINT Counter.increment()
+PRINT Counter.increment()

@@ -1,0 +1,493 @@
+-- Lua++ UI Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 08 -- graphics/ui.lpp
+--
+-- Complete UI system: Widget, Button, Label,
+-- Panel, ProgressBar, Slider, TextInput,
+-- ScrollView, Grid, Modal, Tooltip
+
+-- ============================================================
+-- UI ANCHOR -- layout anchor points
+-- ============================================================
+
+Class Anchor
+    static var TOP_LEFT      = "top_left"
+    static var TOP_CENTER    = "top_center"
+    static var TOP_RIGHT     = "top_right"
+    static var MID_LEFT      = "mid_left"
+    static var CENTER        = "center"
+    static var MID_RIGHT     = "mid_right"
+    static var BOT_LEFT      = "bot_left"
+    static var BOT_CENTER    = "bot_center"
+    static var BOT_RIGHT     = "bot_right"
+end
+
+-- ============================================================
+-- WIDGET -- base UI element
+-- ============================================================
+
+Class Widget
+    var x          = 0
+    var y          = 0
+    var width      = 100
+    var height     = 30
+    var visible    = true
+    var enabled    = true
+    var focused    = false
+    var hovered    = false
+    var pressed    = false
+    var parent     = nil
+    var children   = nil
+    var tag        = ""
+    var name       = "widget"
+    var anchor     = "top_left"
+    var marginX    = 0
+    var marginY    = 0
+    var paddingX   = 4
+    var paddingY   = 4
+    var bgColor    = nil
+    var borderColor = nil
+    var borderWidth = 0
+    var alpha      = 1.0
+    var scaleX     = 1.0
+    var scaleY     = 1.0
+    var zIndex     = 0
+    var onClick    = nil
+    var onHover    = nil
+    var onLeave    = nil
+    var onFocus    = nil
+    var onBlur     = nil
+
+    func init(wx, wy, ww, wh)
+        self.x        = wx ?? 0
+        self.y        = wy ?? 0
+        self.width    = ww ?? 100
+        self.height   = wh ?? 30
+        self.children = ArrayList()
+        self.children.init()
+        self.bgColor  = Color()
+        self.bgColor.r = 0.2  self.bgColor.g = 0.2
+        self.bgColor.b = 0.2  self.bgColor.a = 0.8
+        self.borderColor = Color()
+        self.borderColor.r = 0.5  self.borderColor.g = 0.5
+        self.borderColor.b = 0.5  self.borderColor.a = 1
+    end
+
+    func addChild(widget)
+        widget.parent = self
+        self.children.push(widget)
+        return self
+    end
+
+    func removeChild(widget)
+        self.children.remove(widget)
+        widget.parent = nil
+        return self
+    end
+
+    func getAbsoluteX()
+        IF self.parent == nil THEN return self.x END
+        return self.parent.getAbsoluteX() + self.x + self.marginX
+    end
+
+    func getAbsoluteY()
+        IF self.parent == nil THEN return self.y END
+        return self.parent.getAbsoluteY() + self.y + self.marginY
+    end
+
+    func containsPoint(px, py)
+        var ax = self.getAbsoluteX()
+        var ay = self.getAbsoluteY()
+        return px >= ax and px <= ax + self.width and
+               py >= ay and py <= ay + self.height
+    end
+
+    func hitTest(px, py)
+        IF not self.visible or not self.enabled THEN return nil END
+        -- check children first (reverse order for top-most)
+        FOR i = self.children.size, 1, -1 DO
+            var child  = self.children.get(i)
+            var result = child.hitTest(px, py)
+            IF result != nil THEN return result END
+        END
+        IF self.containsPoint(px, py) THEN return self END
+        return nil
+    end
+
+    func update(dt)
+        FOR i = 1, self.children.size DO
+            self.children.get(i).update(dt)
+        END
+    end
+
+    func onMouseDown(px, py)
+        self.pressed = true
+        IF self.onClick != nil THEN self.onClick(self) END
+    end
+
+    func onMouseUp(px, py)
+        self.pressed = false
+    end
+
+    func onMouseEnter()
+        self.hovered = true
+        IF self.onHover != nil THEN self.onHover(self) END
+    end
+
+    func onMouseLeave()
+        self.hovered = false
+        IF self.onLeave != nil THEN self.onLeave(self) END
+    end
+
+    func setPosition(nx, ny)  self.x=nx self.y=ny         return self end
+    func setSize(nw, nh)      self.width=nw self.height=nh return self end
+    func setVisible(v)        self.visible=v               return self end
+    func setEnabled(e)        self.enabled=e               return self end
+    func setAlpha(a)          self.alpha=a                 return self end
+    func setZIndex(z)         self.zIndex=z                return self end
+    func setTag(t)            self.tag=t                   return self end
+    func setName(n)           self.name=n                  return self end
+    func setAnchor(a)         self.anchor=a                return self end
+    func setMargin(mx, my)    self.marginX=mx self.marginY=my return self end
+    func setPadding(px, py)   self.paddingX=px self.paddingY=py return self end
+    func setBgColor(r,g,b,a)
+        self.bgColor.r=r self.bgColor.g=g
+        self.bgColor.b=b self.bgColor.a=a??1
+        return self
+    end
+    func setBorder(r,g,b,w)
+        self.borderColor.r=r self.borderColor.g=g
+        self.borderColor.b=b self.borderWidth=w??1
+        return self
+    end
+    func setOnClick(fn)  self.onClick = fn  return self end
+    func setOnHover(fn)  self.onHover = fn  return self end
+    func setOnLeave(fn)  self.onLeave = fn  return self end
+
+    func toString()
+        return f"Widget[{self.name}]({self.x},{self.y} {self.width}x{self.height})"
+    end
+end
+
+-- ============================================================
+-- LABEL -- text display
+-- ============================================================
+
+Class Label extends Widget
+    var text      = ""
+    var fontSize  = 14
+    var textColor = nil
+    var align     = "left"   -- left | center | right
+    var wordWrap  = false
+    var shadow    = false
+    var shadowOffX = 1
+    var shadowOffY = 1
+
+    func initLabel(wx, wy, ww, wh, txt)
+        self.init(wx, wy, ww, wh)
+        self.text      = txt ?? ""
+        self.textColor = Color()
+        self.textColor.r = 1  self.textColor.g = 1
+        self.textColor.b = 1  self.textColor.a = 1
+        self.bgColor.a   = 0  -- transparent by default
+        self.borderWidth = 0
+    end
+
+    func setText(t)      self.text     = t   return self end
+    func setFontSize(s)  self.fontSize = s   return self end
+    func setAlign(a)     self.align    = a   return self end
+    func setWordWrap(w)  self.wordWrap = w   return self end
+    func setTextColor(r,g,b,a)
+        self.textColor.r=r  self.textColor.g=g
+        self.textColor.b=b  self.textColor.a=a??1
+        return self
+    end
+    func setShadow(s,ox,oy)
+        self.shadow    = s
+        self.shadowOffX = ox ?? 1
+        self.shadowOffY = oy ?? 1
+        return self
+    end
+
+    func toString()
+        return f"Label[{self.name}] \"{self.text}\""
+    end
+end
+
+-- ============================================================
+-- BUTTON
+-- ============================================================
+
+Class Button extends Widget
+    var label       = ""
+    var fontSize    = 14
+    var textColor   = nil
+    var hoverColor  = nil
+    var pressColor  = nil
+    var normalColor = nil
+    var icon        = nil
+    var iconPadding = 4
+    var toggled     = false
+    var toggleMode  = false
+
+    func initButton(wx, wy, ww, wh, lbl)
+        self.init(wx, wy, ww, wh)
+        self.label      = lbl ?? "Button"
+        self.textColor  = Color()
+        self.textColor.r = 1  self.textColor.g = 1
+        self.textColor.b = 1  self.textColor.a = 1
+        self.normalColor = Color()
+        self.normalColor.r = 0.25  self.normalColor.g = 0.25
+        self.normalColor.b = 0.4   self.normalColor.a = 1
+        self.hoverColor  = Color()
+        self.hoverColor.r = 0.35  self.hoverColor.g = 0.35
+        self.hoverColor.b = 0.55  self.hoverColor.a = 1
+        self.pressColor  = Color()
+        self.pressColor.r = 0.15  self.pressColor.g = 0.15
+        self.pressColor.b = 0.3   self.pressColor.a = 1
+        self.bgColor = self.normalColor
+    end
+
+    func getCurrentColor()
+        IF not self.enabled THEN
+            var disabledColor = Color()
+            disabledColor.r = 0.15  disabledColor.g = 0.15
+            disabledColor.b = 0.15  disabledColor.a = 0.7
+            return disabledColor
+        END
+        IF self.pressed  THEN return self.pressColor  END
+        IF self.hovered  THEN return self.hoverColor  END
+        IF self.toggled  THEN return self.pressColor  END
+        return self.normalColor
+    end
+
+    func onMouseDown(px, py)
+        IF not self.enabled THEN return END
+        self.pressed = true
+        IF self.toggleMode THEN
+            self.toggled = not self.toggled
+        END
+        IF self.onClick != nil THEN self.onClick(self) END
+    end
+
+    func setLabel(l)      self.label     = l  return self end
+    func setFontSize(s)   self.fontSize  = s  return self end
+    func setToggleMode(t) self.toggleMode = t return self end
+    func setToggled(t)    self.toggled   = t  return self end
+
+    func toString()
+        return f"Button[{self.label}] at ({self.x},{self.y})"
+    end
+end
+
+-- ============================================================
+-- PROGRESSBAR
+-- ============================================================
+
+Class ProgressBar extends Widget
+    var value      = 0
+    var minValue   = 0
+    var maxValue   = 100
+    var fillColor  = nil
+    var bgBarColor = nil
+    var orientation = "horizontal"   -- horizontal | vertical
+    var showText   = false
+    var format     = "{value}/{max}"
+    var animated   = true
+    var displayVal = 0
+    var animSpeed  = 5.0
+
+    func initBar(wx, wy, ww, wh, minV, maxV)
+        self.init(wx, wy, ww, wh)
+        self.minValue = minV ?? 0
+        self.maxValue = maxV ?? 100
+        self.value    = self.minValue
+        self.displayVal = self.minValue
+        self.fillColor = Color()
+        self.fillColor.r = 0.2  self.fillColor.g = 0.7  self.fillColor.b = 0.2
+        self.bgBarColor = Color()
+        self.bgBarColor.r = 0.1  self.bgBarColor.g = 0.1  self.bgBarColor.b = 0.1
+    end
+
+    func setValue(v)
+        self.value = MathUtils.clamp(v, self.minValue, self.maxValue)
+        IF not self.animated THEN self.displayVal = self.value END
+        return self
+    end
+
+    func update(dt)
+        Widget.update(self, dt)
+        IF self.animated THEN
+            var diff = self.value - self.displayVal
+            IF abs(diff) > 0.01 THEN
+                self.displayVal = self.displayVal + diff * self.animSpeed * dt
+            ELSE
+                self.displayVal = self.value
+            END
+        END
+    end
+
+    func progress()
+        var range = self.maxValue - self.minValue
+        IF range == 0 THEN return 0 END
+        return (self.displayVal - self.minValue) / range
+    end
+
+    func getFillWidth()  return self.width  * self.progress() end
+    func getFillHeight() return self.height * self.progress() end
+    func isDone()        return self.displayVal >= self.maxValue end
+    func isEmpty()       return self.displayVal <= self.minValue end
+
+    func setRange(mn, mx)   self.minValue=mn self.maxValue=mx return self end
+    func setFillColor(r,g,b)
+        self.fillColor.r=r self.fillColor.g=g self.fillColor.b=b
+        return self
+    end
+    func setOrientation(o)  self.orientation=o return self end
+    func setShowText(s)     self.showText=s     return self end
+    func setAnimated(a)     self.animated=a     return self end
+
+    func toString()
+        return f"ProgressBar[{self.displayVal}/{self.maxValue}]"
+    end
+end
+
+-- ============================================================
+-- PANEL -- container widget
+-- ============================================================
+
+Class Panel extends Widget
+    var scrollable  = false
+    var scrollX     = 0
+    var scrollY     = 0
+    var contentW    = 0
+    var contentH    = 0
+    var title       = ""
+    var titleHeight = 24
+    var collapsible = false
+    var collapsed   = false
+    var resizable   = false
+    var draggable   = false
+    var dragOffX    = 0
+    var dragOffY    = 0
+    var dragging    = false
+
+    func initPanel(wx, wy, ww, wh, title)
+        self.init(wx, wy, ww, wh)
+        self.title      = title ?? ""
+        self.bgColor.r  = 0.15  self.bgColor.g = 0.15
+        self.bgColor.b  = 0.2   self.bgColor.a = 0.9
+        self.borderWidth = 1
+    end
+
+    func addWidget(widget)
+        self.addChild(widget)
+        return widget
+    end
+
+    func setScrollable(s)  self.scrollable = s  return self end
+    func setTitle(t)       self.title      = t  return self end
+    func setDraggable(d)   self.draggable  = d  return self end
+    func setCollapsible(c) self.collapsible = c return self end
+
+    func collapse()
+        self.collapsed = not self.collapsed
+        return self
+    end
+
+    func getContentY()
+        IF self.title != "" THEN return self.titleHeight END
+        return 0
+    end
+
+    func toString()
+        return f"Panel[{self.title}]({self.x},{self.y} {self.width}x{self.height})"
+    end
+end
+
+-- ============================================================
+-- HUD -- game heads-up display manager
+-- ============================================================
+
+Class HUD
+    var widgets    = nil
+    var camera     = nil
+    var visible    = true
+    var scale      = 1.0
+
+    func init()
+        self.widgets = ArrayList()
+        self.widgets.init()
+    end
+
+    func add(widget)
+        self.widgets.push(widget)
+        return widget
+    end
+
+    func remove(widget)
+        self.widgets.remove(widget)
+    end
+
+    func find(name)
+        FOR i = 1, self.widgets.size DO
+            var w = self.widgets.get(i)
+            IF w.name == name THEN return w END
+        END
+        return nil
+    end
+
+    func findByTag(tag)
+        var result = ArrayList()
+        result.init()
+        FOR i = 1, self.widgets.size DO
+            var w = self.widgets.get(i)
+            IF w.tag == tag THEN result.push(w) END
+        END
+        return result
+    end
+
+    func update(dt)
+        FOR i = 1, self.widgets.size DO
+            var w = self.widgets.get(i)
+            IF w.visible THEN w.update(dt) END
+        END
+    end
+
+    func handleClick(px, py)
+        FOR i = self.widgets.size, 1, -1 DO
+            var w = self.widgets.get(i)
+            IF w.visible and w.enabled THEN
+                var hit = w.hitTest(px, py)
+                IF hit != nil THEN
+                    hit.onMouseDown(px, py)
+                    return hit
+                END
+            END
+        END
+        return nil
+    end
+
+    func handleMouseMove(px, py)
+        FOR i = 1, self.widgets.size DO
+            var w = self.widgets.get(i)
+            IF w.visible THEN
+                IF w.containsPoint(px, py) THEN
+                    IF not w.hovered THEN w.onMouseEnter() END
+                ELSE
+                    IF w.hovered THEN w.onMouseLeave() END
+                END
+            END
+        END
+    end
+
+    func setVisible(v) self.visible = v return self end
+    func setScale(s)   self.scale   = s return self end
+
+    func widgetCount() return self.widgets.size end
+
+    func toString()
+        return f"HUD[{self.widgetCount()} widgets]"
+    end
+end

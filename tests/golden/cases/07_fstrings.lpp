@@ -1,0 +1,5 @@
+var name = "World"
+var n = 42
+PRINT f"Hello {name}!"
+PRINT f"The answer is {n}"
+PRINT f"{n} + {n} = {n + n}"

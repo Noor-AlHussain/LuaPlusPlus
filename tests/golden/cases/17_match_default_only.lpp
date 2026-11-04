@@ -1,0 +1,4 @@
+var x = 5
+MATCH x
+    DEFAULT PRINT "always"
+END

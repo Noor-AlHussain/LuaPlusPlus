@@ -1,0 +1,1181 @@
+-- physics/collision2d.lpp
+-- Lua++ 2D Collision Detection System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 15
+--
+-- INTERPRETER NOTES:
+-- * Multi-value returns use {x=..., y=...} tables (interpreter limitation)
+-- * Table keys must be non-zero integers or strings (key 0 causes crash)
+-- * CollisionGrid uses string keys "cx_cy" to avoid integer-0 issue
+--
+-- Shapes:   AABB, Circle2D, OBB2D, Ray2D
+-- Results:  Manifold, RayHit
+-- Tests:    Collision2D (static class)
+-- Spatial:  CollisionGrid, SpatialList
+
+-- ============================================================
+-- MATH HELPERS
+-- ============================================================
+
+func c2d_abs(v)
+  if v < 0 then return -v end
+  return v
+end
+
+func c2d_sign(v)
+  if v > 0 then return 1 end
+  if v < 0 then return -1 end
+  return 0
+end
+
+func c2d_clamp(v, lo, hi)
+  if v < lo then return lo end
+  if v > hi then return hi end
+  return v
+end
+
+func c2d_min2(a, b)
+  if a < b then return a end
+  return b
+end
+
+func c2d_max2(a, b)
+  if a > b then return a end
+  return b
+end
+
+func c2d_dot(ax, ay, bx, by)
+  return ax * bx + ay * by
+end
+
+func c2d_len2(x, y)
+  return sqrt(x * x + y * y)
+end
+
+-- ============================================================
+-- MANIFOLD
+-- ============================================================
+
+Class Manifold
+  var hit       = false
+  var overlap   = 0.0
+  var nx        = 0.0
+  var ny        = 0.0
+  var contact_x = 0.0
+  var contact_y = 0.0
+
+  func init()
+    self.hit       = false
+    self.overlap   = 0.0
+    self.nx        = 0.0
+    self.ny        = 0.0
+    self.contact_x = 0.0
+    self.contact_y = 0.0
+  end
+
+  func set(h, ov, nx_val, ny_val)
+    self.hit     = h
+    self.overlap = ov
+    self.nx      = nx_val
+    self.ny      = ny_val
+  end
+
+  func setContact(cx, cy)
+    self.contact_x = cx
+    self.contact_y = cy
+  end
+
+  func flip()
+    self.nx = -self.nx
+    self.ny = -self.ny
+  end
+
+  func isHit()
+    return self.hit
+  end
+
+  func getMTV()
+    return {x = self.nx * self.overlap, y = self.ny * self.overlap}
+  end
+
+  func dump()
+    PRINT f"Manifold: hit={self.hit} ov={self.overlap} n=({self.nx},{self.ny})"
+  end
+end
+
+-- ============================================================
+-- RAY HIT RESULT
+-- ============================================================
+
+Class RayHit
+  var hit = false
+  var t   = 0.0
+  var px  = 0.0
+  var py  = 0.0
+  var nx  = 0.0
+  var ny  = 0.0
+
+  func init()
+    self.hit = false
+    self.t   = 0.0
+    self.px  = 0.0
+    self.py  = 0.0
+    self.nx  = 0.0
+    self.ny  = 0.0
+  end
+
+  func set(h, t_val, px_val, py_val, nx_val, ny_val)
+    self.hit = h
+    self.t   = t_val
+    self.px  = px_val
+    self.py  = py_val
+    self.nx  = nx_val
+    self.ny  = ny_val
+  end
+
+  func isHit()
+    return self.hit
+  end
+
+  func dump()
+    PRINT f"RayHit: hit={self.hit} t={self.t} p=({self.px},{self.py})"
+  end
+end
+
+-- ============================================================
+-- AABB
+-- ============================================================
+
+Class AABB
+  var x = 0.0
+  var y = 0.0
+  var w = 0.0
+  var h = 0.0
+
+  func init(ix, iy, iw, ih)
+    self.x = ix ?? 0.0
+    self.y = iy ?? 0.0
+    self.w = iw ?? 0.0
+    self.h = ih ?? 0.0
+  end
+
+  func minX()    return self.x              end
+  func minY()    return self.y              end
+  func maxX()    return self.x + self.w     end
+  func maxY()    return self.y + self.h     end
+  func centerX() return self.x + self.w * 0.5 end
+  func centerY() return self.y + self.h * 0.5 end
+  func halfW()   return self.w * 0.5        end
+  func halfH()   return self.h * 0.5        end
+
+  func contains(px, py)
+    return px >= self.x and px <= self.x + self.w
+       and py >= self.y and py <= self.y + self.h
+  end
+
+  func containsAABB(other)
+    return other.x >= self.x
+       and other.y >= self.y
+       and other.x + other.w <= self.x + self.w
+       and other.y + other.h <= self.y + self.h
+  end
+
+  func expand(amount)
+    var r = AABB()
+    r:init(self.x - amount, self.y - amount,
+           self.w + amount * 2.0, self.h + amount * 2.0)
+    return r
+  end
+
+  func translate(dx, dy)
+    var r = AABB()
+    r:init(self.x + dx, self.y + dy, self.w, self.h)
+    return r
+  end
+
+  func merge(other)
+    var mx  = c2d_min2(self.x, other.x)
+    var my  = c2d_min2(self.y, other.y)
+    var mxr = c2d_max2(self.x + self.w, other.x + other.w)
+    var myr = c2d_max2(self.y + self.h, other.y + other.h)
+    var r   = AABB()
+    r:init(mx, my, mxr - mx, myr - my)
+    return r
+  end
+
+  func area()
+    return self.w * self.h
+  end
+
+  func perimeter()
+    return 2.0 * (self.w + self.h)
+  end
+
+  func center()
+    return {x = self.x + self.w * 0.5, y = self.y + self.h * 0.5}
+  end
+
+  func dump()
+    PRINT f"AABB({self.x},{self.y},{self.w},{self.h})"
+  end
+end
+
+-- ============================================================
+-- CIRCLE2D
+-- ============================================================
+
+Class Circle2D
+  var x = 0.0
+  var y = 0.0
+  var r = 0.0
+
+  func init(ix, iy, ir)
+    self.x = ix ?? 0.0
+    self.y = iy ?? 0.0
+    self.r = ir ?? 0.0
+  end
+
+  func contains(px, py)
+    var dx = px - self.x
+    var dy = py - self.y
+    return dx * dx + dy * dy <= self.r * self.r
+  end
+
+  func translate(dx, dy)
+    var c = Circle2D()
+    c:init(self.x + dx, self.y + dy, self.r)
+    return c
+  end
+
+  func expand(amount)
+    var c = Circle2D()
+    c:init(self.x, self.y, self.r + amount)
+    return c
+  end
+
+  func area()
+    return 3.14159265 * self.r * self.r
+  end
+
+  func toAABB()
+    var a = AABB()
+    a:init(self.x - self.r, self.y - self.r,
+           self.r * 2.0, self.r * 2.0)
+    return a
+  end
+
+  func center()
+    return {x = self.x, y = self.y}
+  end
+
+  func dump()
+    PRINT f"Circle2D({self.x},{self.y},r={self.r})"
+  end
+end
+
+-- ============================================================
+-- OBB2D
+-- ============================================================
+
+Class OBB2D
+  var cx    = 0.0
+  var cy    = 0.0
+  var hw    = 0.0
+  var hh    = 0.0
+  var angle = 0.0
+
+  func init(icx, icy, ihw, ihh, ia)
+    self.cx    = icx ?? 0.0
+    self.cy    = icy ?? 0.0
+    self.hw    = ihw ?? 0.0
+    self.hh    = ihh ?? 0.0
+    self.angle = ia  ?? 0.0
+  end
+
+  func getAxisX()
+    return {x = cos(self.angle), y = sin(self.angle)}
+  end
+
+  func getAxisY()
+    return {x = -sin(self.angle), y = cos(self.angle)}
+  end
+
+  func getCorner(idx)
+    var ca  = cos(self.angle)
+    var sa  = sin(self.angle)
+    var sx  = 1.0
+    var sy  = 1.0
+    if idx == 2 then sx = -1.0  sy =  1.0 end
+    if idx == 3 then sx = -1.0  sy = -1.0 end
+    if idx == 4 then sx =  1.0  sy = -1.0 end
+    var lx  = self.hw * sx
+    var ly  = self.hh * sy
+    return {x = self.cx + ca * lx - sa * ly,
+            y = self.cy + sa * lx + ca * ly}
+  end
+
+  func projectOnAxis(ax, ay)
+    var mn = 999999.0
+    var mx = -999999.0
+    FOR i = 1, 4 DO
+      var corner = self:getCorner(i)
+      var proj   = c2d_dot(corner.x, corner.y, ax, ay)
+      if proj < mn then mn = proj end
+      if proj > mx then mx = proj end
+    END
+    return {mn = mn, mx = mx}
+  end
+
+  func toAABB()
+    var mn_x = 999999.0
+    var mn_y = 999999.0
+    var mx_x = -999999.0
+    var mx_y = -999999.0
+    FOR i = 1, 4 DO
+      var c2 = self:getCorner(i)
+      if c2.x < mn_x then mn_x = c2.x end
+      if c2.y < mn_y then mn_y = c2.y end
+      if c2.x > mx_x then mx_x = c2.x end
+      if c2.y > mx_y then mx_y = c2.y end
+    END
+    var a = AABB()
+    a:init(mn_x, mn_y, mx_x - mn_x, mx_y - mn_y)
+    return a
+  end
+
+  func translate(dx, dy)
+    var o = OBB2D()
+    o:init(self.cx + dx, self.cy + dy, self.hw, self.hh, self.angle)
+    return o
+  end
+
+  func dump()
+    PRINT f"OBB2D(cx={self.cx},cy={self.cy},hw={self.hw},hh={self.hh},a={self.angle})"
+  end
+end
+
+-- ============================================================
+-- RAY2D
+-- ============================================================
+
+Class Ray2D
+  var ox = 0.0
+  var oy = 0.0
+  var dx = 1.0
+  var dy = 0.0
+
+  func init(iox, ioy, idx, idy)
+    self.ox = iox ?? 0.0
+    self.oy = ioy ?? 0.0
+    self.dx = idx ?? 1.0
+    self.dy = idy ?? 0.0
+  end
+
+  func normalize()
+    var l = sqrt(self.dx * self.dx + self.dy * self.dy)
+    if l > 0.00001 then
+      self.dx = self.dx / l
+      self.dy = self.dy / l
+    end
+  end
+
+  func getPoint(t_val)
+    return {x = self.ox + self.dx * t_val,
+            y = self.oy + self.dy * t_val}
+  end
+
+  func dump()
+    PRINT f"Ray2D(o=({self.ox},{self.oy}) d=({self.dx},{self.dy}))"
+  end
+end
+
+-- ============================================================
+-- COLLISION2D STATIC CLASS
+-- ============================================================
+
+Class Collision2D
+
+  static func aabbVsAabb(a, b)
+    var m  = Manifold()
+    m:init()
+    var ax = a.x + a.w * 0.5
+    var ay = a.y + a.h * 0.5
+    var bx = b.x + b.w * 0.5
+    var by = b.y + b.h * 0.5
+    var dx = bx - ax
+    var dy = by - ay
+    var ox = (a.w + b.w) * 0.5 - c2d_abs(dx)
+    var oy = (a.h + b.h) * 0.5 - c2d_abs(dy)
+    if ox <= 0 or oy <= 0 then return m end
+    if ox < oy then
+      m:set(true, ox, c2d_sign(dx), 0.0)
+    else
+      m:set(true, oy, 0.0, c2d_sign(dy))
+    end
+    m:setContact(ax + m.nx * ox * 0.5, ay + m.ny * oy * 0.5)
+    return m
+  end
+
+  static func circleVsCircle(a, b)
+    var m     = Manifold()
+    m:init()
+    var dx    = b.x - a.x
+    var dy    = b.y - a.y
+    var dist2 = dx * dx + dy * dy
+    var radii = a.r + b.r
+    if dist2 >= radii * radii then return m end
+    var dist = sqrt(dist2)
+    if dist < 0.00001 then
+      m:set(true, a.r, 1.0, 0.0)
+      return m
+    end
+    var inv = 1.0 / dist
+    m:set(true, radii - dist, dx * inv, dy * inv)
+    m:setContact(a.x + m.nx * a.r, a.y + m.ny * a.r)
+    return m
+  end
+
+  static func aabbVsCircle(box, circ)
+    var m  = Manifold()
+    m:init()
+    var cpx = c2d_clamp(circ.x, box.x, box.x + box.w)
+    var cpy = c2d_clamp(circ.y, box.y, box.y + box.h)
+    var dx  = circ.x - cpx
+    var dy  = circ.y - cpy
+    var d2  = dx * dx + dy * dy
+    if d2 >= circ.r * circ.r then return m end
+    var dist = sqrt(d2)
+    if dist < 0.00001 then
+      var bcx = box.x + box.w * 0.5
+      var bcy = box.y + box.h * 0.5
+      dx   = circ.x - bcx
+      dy   = circ.y - bcy
+      dist = sqrt(dx * dx + dy * dy)
+      if dist < 0.00001 then dx = 1.0  dy = 0.0  dist = 1.0 end
+    end
+    var inv = 1.0 / dist
+    m:set(true, circ.r - dist, dx * inv, dy * inv)
+    m:setContact(cpx, cpy)
+    return m
+  end
+
+  static func circleVsAabb(circ, box)
+    var m = Collision2D.aabbVsCircle(box, circ)
+    m:flip()
+    return m
+  end
+
+  static func obbVsObb(a, b)
+    var m       = Manifold()
+    m:init()
+    var min_ov  = 999999.0
+    var best_nx = 0.0
+    var best_ny = 0.0
+    var axes    = Array()
+    var ax1 = a:getAxisX()
+    var ax2 = a:getAxisY()
+    var bx1 = b:getAxisX()
+    var bx2 = b:getAxisY()
+    push(axes, ax1)
+    push(axes, ax2)
+    push(axes, bx1)
+    push(axes, bx2)
+    FOR i = 1, 4 DO
+      var axis = axes[i]
+      var ap   = a:projectOnAxis(axis.x, axis.y)
+      var bp   = b:projectOnAxis(axis.x, axis.y)
+      var ov1  = ap.mx - bp.mn
+      var ov2  = bp.mx - ap.mn
+      if ov1 <= 0 or ov2 <= 0 then return m end
+      var ov = c2d_min2(ov1, ov2)
+      if ov < min_ov then
+        min_ov  = ov
+        best_nx = axis.x
+        best_ny = axis.y
+      end
+    END
+    var ddx = b.cx - a.cx
+    var ddy = b.cy - a.cy
+    if c2d_dot(ddx, ddy, best_nx, best_ny) < 0 then
+      best_nx = -best_nx
+      best_ny = -best_ny
+    end
+    m:set(true, min_ov, best_nx, best_ny)
+    return m
+  end
+
+  static func pointInAabb(px, py, box)
+    return px >= box.x and px <= box.x + box.w
+       and py >= box.y and py <= box.y + box.h
+  end
+
+  static func pointInCircle(px, py, circ)
+    var dx = px - circ.x
+    var dy = py - circ.y
+    return dx * dx + dy * dy <= circ.r * circ.r
+  end
+
+  static func pointInObb(px, py, obb)
+    var dx  = px - obb.cx
+    var dy  = py - obb.cy
+    var ca  = cos(-obb.angle)
+    var sa  = sin(-obb.angle)
+    var lx  = ca * dx - sa * dy
+    var ly  = sa * dx + ca * dy
+    return c2d_abs(lx) <= obb.hw and c2d_abs(ly) <= obb.hh
+  end
+
+  static func segmentVsSegment(x1, y1, x2, y2, x3, y3, x4, y4)
+    var denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+    if c2d_abs(denom) < 0.00001 then
+      return {hit=false, x=0, y=0}
+    end
+    var t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom
+    var u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denom
+    if t >= 0 and t <= 1 and u >= 0 and u <= 1 then
+      return {hit=true,
+              x = x1 + t * (x2 - x1),
+              y = y1 + t * (y2 - y1)}
+    end
+    return {hit=false, x=0, y=0}
+  end
+
+  static func rayVsAabb(ray, box)
+    var rh = RayHit()
+    rh:init()
+    var inv_dx = 0.0
+    var inv_dy = 0.0
+    if c2d_abs(ray.dx) > 0.00001 then
+      inv_dx = 1.0 / ray.dx
+    else
+      if ray.ox < box.x or ray.ox > box.x + box.w then return rh end
+      inv_dx = 999999.0
+    end
+    if c2d_abs(ray.dy) > 0.00001 then
+      inv_dy = 1.0 / ray.dy
+    else
+      if ray.oy < box.y or ray.oy > box.y + box.h then return rh end
+      inv_dy = 999999.0
+    end
+    var tx1  = (box.x           - ray.ox) * inv_dx
+    var tx2  = (box.x + box.w   - ray.ox) * inv_dx
+    var ty1  = (box.y           - ray.oy) * inv_dy
+    var ty2  = (box.y + box.h   - ray.oy) * inv_dy
+    var tmin = c2d_max2(c2d_min2(tx1, tx2), c2d_min2(ty1, ty2))
+    var tmax = c2d_min2(c2d_max2(tx1, tx2), c2d_max2(ty1, ty2))
+    if tmax < 0 or tmin > tmax then return rh end
+    var t_hit = tmin
+    if t_hit < 0 then t_hit = tmax end
+    if t_hit < 0 then return rh end
+    var hx   = ray.ox + ray.dx * t_hit
+    var hy   = ray.oy + ray.dy * t_hit
+    var nx_v = 0.0
+    var ny_v = 0.0
+    if c2d_abs(tmin - tx1) < 0.001      then nx_v = -1.0
+    elseif c2d_abs(tmin - tx2) < 0.001  then nx_v =  1.0
+    elseif c2d_abs(tmin - ty1) < 0.001  then ny_v = -1.0
+    else                                       ny_v =  1.0
+    end
+    rh:set(true, t_hit, hx, hy, nx_v, ny_v)
+    return rh
+  end
+
+  static func rayVsCircle(ray, circ)
+    var rh  = RayHit()
+    rh:init()
+    var ex  = ray.ox - circ.x
+    var ey  = ray.oy - circ.y
+    var a   = c2d_dot(ray.dx, ray.dy, ray.dx, ray.dy)
+    var b   = 2.0 * c2d_dot(ex, ey, ray.dx, ray.dy)
+    var c   = c2d_dot(ex, ey, ex, ey) - circ.r * circ.r
+    var disc = b * b - 4.0 * a * c
+    if disc < 0 then return rh end
+    var sq    = sqrt(disc)
+    var t1    = (-b - sq) / (2.0 * a)
+    var t2    = (-b + sq) / (2.0 * a)
+    var t_hit = t1
+    if t_hit < 0 then t_hit = t2 end
+    if t_hit < 0 then return rh end
+    var hx = ray.ox + ray.dx * t_hit
+    var hy = ray.oy + ray.dy * t_hit
+    rh:set(true, t_hit, hx, hy,
+           (hx - circ.x) / circ.r,
+           (hy - circ.y) / circ.r)
+    return rh
+  end
+
+  static func sweepAabb(a, b, vx, vy)
+    var m = Manifold()
+    m:init()
+    if vx == 0 and vy == 0 then return m end
+    var exp = AABB()
+    exp:init(b.x - a.w * 0.5, b.y - a.h * 0.5,
+             b.w + a.w,        b.h + a.h)
+    var ray = Ray2D()
+    ray:init(a.x + a.w * 0.5, a.y + a.h * 0.5, vx, vy)
+    var rh  = Collision2D.rayVsAabb(ray, exp)
+    if rh.hit == false then return m end
+    if rh.t > 1.0 or rh.t < 0 then return m end
+    m:set(true, 1.0 - rh.t, rh.nx, rh.ny)
+    return m
+  end
+
+  static func distPointAabb(px, py, box)
+    var dx = c2d_max2(box.x - px, 0.0)
+    dx     = c2d_max2(dx, px - (box.x + box.w))
+    var dy = c2d_max2(box.y - py, 0.0)
+    dy     = c2d_max2(dy, py - (box.y + box.h))
+    return sqrt(dx * dx + dy * dy)
+  end
+
+  static func distCircleCircle(a, b)
+    var dx = b.x - a.x
+    var dy = b.y - a.y
+    return sqrt(dx * dx + dy * dy) - a.r - b.r
+  end
+
+  static func closestPointAabb(px, py, box)
+    return {x = c2d_clamp(px, box.x, box.x + box.w),
+            y = c2d_clamp(py, box.y, box.y + box.h)}
+  end
+
+  static func closestPointSegment(px, py, ax, ay, bx, by)
+    var abx  = bx - ax
+    var aby  = by - ay
+    var len2 = abx * abx + aby * aby
+    if len2 < 0.00001 then return {x=ax, y=ay} end
+    var t = c2d_dot(px - ax, py - ay, abx, aby) / len2
+    t     = c2d_clamp(t, 0.0, 1.0)
+    return {x = ax + t * abx, y = ay + t * aby}
+  end
+
+end
+
+-- ============================================================
+-- COLLISION GRID  (string keys avoid integer-0 crash)
+-- ============================================================
+
+Class CollisionGrid
+  var cells     = nil
+  var cell_size = 64
+  var obj_count = 0
+  var obj_boxes = nil
+
+  func init(cs)
+    self.cell_size = cs ?? 64
+    self.cells     = {}
+    self.obj_boxes = {}
+    self.obj_count = 0
+  end
+
+  func _key(cx, cy)
+    return tostring(cx) .. "_" .. tostring(cy)
+  end
+
+  func insert(id, x_pos, y_pos, iw, ih)
+    var cs   = self.cell_size
+    var cx1  = floor(x_pos / cs)
+    var cy1  = floor(y_pos / cs)
+    var cx2  = floor((x_pos + iw) / cs)
+    var cy2  = floor((y_pos + ih) / cs)
+    self.obj_boxes[id] = {x=x_pos, y=y_pos, w=iw, h=ih}
+    var dcy = cy1
+    WHILE dcy <= cy2 DO
+      var dcx = cx1
+      WHILE dcx <= cx2 DO
+        var key = tostring(dcx) .. "_" .. tostring(dcy)
+        if self.cells[key] == nil then
+          self.cells[key] = Array()
+        end
+        push(self.cells[key], id)
+        dcx += 1
+      END
+      dcy += 1
+    END
+    self.obj_count += 1
+  end
+
+  func remove(id)
+    var box = self.obj_boxes[id]
+    if box == nil then return end
+    var cs   = self.cell_size
+    var cx1  = floor(box.x / cs)
+    var cy1  = floor(box.y / cs)
+    var cx2  = floor((box.x + box.w) / cs)
+    var cy2  = floor((box.y + box.h) / cs)
+    var dcy = cy1
+    WHILE dcy <= cy2 DO
+      var dcx = cx1
+      WHILE dcx <= cx2 DO
+        var key = tostring(dcx) .. "_" .. tostring(dcy)
+        var old = self.cells[key]
+        if old ~= nil then
+          var nw = Array()
+          var ln = len(old)
+          FOR i = 1, ln DO
+            if old[i] ~= id then push(nw, old[i]) end
+          END
+          self.cells[key] = nw
+        end
+        dcx += 1
+      END
+      dcy += 1
+    END
+    self.obj_boxes[id] = nil
+    self.obj_count     -= 1
+  end
+
+  func query(x_pos, y_pos, iw, ih)
+    var cs   = self.cell_size
+    var cx1  = floor(x_pos / cs)
+    var cy1  = floor(y_pos / cs)
+    var cx2  = floor((x_pos + iw) / cs)
+    var cy2  = floor((y_pos + ih) / cs)
+    var seen = {}
+    var res  = Array()
+    var dcy = cy1
+    WHILE dcy <= cy2 DO
+      var dcx = cx1
+      WHILE dcx <= cx2 DO
+        var key  = tostring(dcx) .. "_" .. tostring(dcy)
+        var cell = self.cells[key]
+        if cell ~= nil then
+          var ln = len(cell)
+          FOR i = 1, ln DO
+            var eid = cell[i]
+            if seen[eid] == nil then
+              seen[eid] = true
+              push(res, eid)
+            end
+          END
+        end
+        dcx += 1
+      END
+      dcy += 1
+    END
+    return res
+  end
+
+  func queryRadius(x_pos, y_pos, radius)
+    return self:query(x_pos - radius, y_pos - radius,
+                      radius * 2.0,   radius * 2.0)
+  end
+
+  func clear()
+    self.cells     = {}
+    self.obj_boxes = {}
+    self.obj_count = 0
+  end
+
+  func getObjectCount()
+    return self.obj_count
+  end
+
+  func dump()
+    PRINT f"CollisionGrid: cell_size={self.cell_size} objects={self.obj_count}"
+  end
+end
+
+-- ============================================================
+-- SPATIAL LIST (brute-force for small scenes)
+-- ============================================================
+
+Class SpatialList
+  var objects = nil
+  var count   = 0
+
+  func init()
+    self.objects = Array()
+    self.count   = 0
+  end
+
+  func add(id, x_pos, y_pos, iw, ih)
+    push(self.objects, {id=id, x=x_pos, y=y_pos, w=iw, h=ih})
+    self.count += 1
+  end
+
+  func query(x_pos, y_pos, iw, ih)
+    var res = Array()
+    var n   = len(self.objects)
+    FOR i = 1, n DO
+      var o = self.objects[i]
+      if x_pos < o.x + o.w and x_pos + iw > o.x
+     and y_pos < o.y + o.h and y_pos + ih > o.y then
+        push(res, o.id)
+      end
+    END
+    return res
+  end
+
+  func queryCircle(px, py, radius)
+    var res = Array()
+    var n   = len(self.objects)
+    var r2  = radius * radius
+    FOR i = 1, n DO
+      var o   = self.objects[i]
+      var ocx = o.x + o.w * 0.5
+      var ocy = o.y + o.h * 0.5
+      var dx  = px - ocx
+      var dy  = py - ocy
+      if dx * dx + dy * dy <= r2 then
+        push(res, o.id)
+      end
+    END
+    return res
+  end
+
+  func clear()
+    self.objects = Array()
+    self.count   = 0
+  end
+
+  func getCount()
+    return self.count
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST -- Run: ./lua++ src/libraries/physics/collision2d.lpp
+-- ============================================================
+
+PRINT "=== Collision2D Island Test (Part 15) ==="
+PRINT ""
+
+var passed = 0
+var failed = 0
+
+func check(label, cond)
+  if cond then
+    PRINT f"  [PASS] {label}"
+    passed += 1
+  else
+    PRINT f"  [FAIL] {label}"
+    failed += 1
+  end
+end
+
+func approx(a, b)
+  var diff = a - b
+  if diff < 0 then diff = -diff end
+  return diff < 0.01
+end
+
+-- Test 1: AABB
+PRINT "-- AABB --"
+var box1 = AABB()
+box1:init(10, 10, 100, 50)
+check("AABB init",       box1.x==10 and box1.w==100 and box1.h==50)
+check("AABB maxX",       box1:maxX() == 110)
+check("AABB maxY",       box1:maxY() == 60)
+check("AABB centerX",    box1:centerX() == 60)
+check("AABB halfW",      box1:halfW() == 50)
+check("AABB contains",   box1:contains(50, 30))
+check("AABB rejects",    box1:contains(200, 30) == false)
+
+var expbox = box1:expand(5)
+check("AABB expand w",   expbox.w == 110)
+check("AABB expand x",   expbox.x == 5)
+var tbox = box1:translate(20, 10)
+check("AABB translate",  tbox.x == 30 and tbox.y == 20)
+check("AABB area",       approx(box1:area(), 5000))
+check("AABB perimeter",  approx(box1:perimeter(), 300))
+
+-- Test 2: Circle2D
+PRINT ""
+PRINT "-- Circle2D --"
+var c1 = Circle2D()
+c1:init(50, 50, 20)
+check("circle init",          c1.r == 20)
+check("circle contains ctr",  c1:contains(50, 50))
+check("circle edge",          c1:contains(70, 50))
+check("circle outside",       c1:contains(100, 50) == false)
+var c2 = c1:translate(10, 5)
+check("circle translate",     c2.x == 60 and c2.y == 55)
+var caabb = c1:toAABB()
+check("circle toAABB x",      caabb.x == 30)
+check("circle toAABB w",      caabb.w == 40)
+
+-- Test 3: AABB vs AABB
+PRINT ""
+PRINT "-- AABB vs AABB --"
+var aa1 = AABB()
+aa1:init(10, 10, 50, 50)
+var aa2 = AABB()
+aa2:init(40, 10, 50, 50)
+var m1 = Collision2D.aabbVsAabb(aa1, aa2)
+check("AABB overlap hit",     m1.hit == true)
+check("AABB x-axis normal",   m1.nx ~= 0 and m1.ny == 0)
+check("AABB overlap ~20",     approx(m1.overlap, 20))
+
+var aa3 = AABB()
+aa3:init(200, 200, 50, 50)
+var m2 = Collision2D.aabbVsAabb(aa1, aa3)
+check("AABB no overlap",      m2.hit == false)
+
+var aa_t = AABB()
+aa_t:init(10, 40, 50, 50)
+var m_y = Collision2D.aabbVsAabb(aa1, aa_t)
+check("AABB y overlap",       m_y.hit == true)
+check("AABB y-axis normal",   m_y.nx == 0 and m_y.ny ~= 0)
+
+-- Test 4: Circle vs Circle
+PRINT ""
+PRINT "-- Circle vs Circle --"
+var cr1 = Circle2D()
+cr1:init(10, 10, 20)
+var cr2 = Circle2D()
+cr2:init(40, 10, 20)
+var m3 = Collision2D.circleVsCircle(cr1, cr2)
+check("circle overlap hit",   m3.hit == true)
+check("circle overlap ~10",   approx(m3.overlap, 10))
+check("circle normal x=1",    approx(m3.nx, 1.0))
+
+var cr3 = Circle2D()
+cr3:init(200, 10, 10)
+var m4 = Collision2D.circleVsCircle(cr1, cr3)
+check("circle no overlap",    m4.hit == false)
+
+-- Test 5: AABB vs Circle
+PRINT ""
+PRINT "-- AABB vs Circle --"
+var boxac = AABB()
+boxac:init(10, 10, 100, 100)
+var circar = Circle2D()
+circar:init(100, 60, 20)
+var m5 = Collision2D.aabbVsCircle(boxac, circar)
+check("AABB vs Circle hit",   m5.hit == true)
+
+var circfar = Circle2D()
+circfar:init(500, 60, 10)
+var m6 = Collision2D.aabbVsCircle(boxac, circfar)
+check("AABB vs Circle miss",  m6.hit == false)
+
+var m6b = Collision2D.circleVsAabb(circar, boxac)
+check("Circle vs AABB flip",  m6b.hit == true)
+
+-- Test 6: OBB corners
+PRINT ""
+PRINT "-- OBB2D --"
+var obb1 = OBB2D()
+obb1:init(10, 10, 30, 20, 0)
+var corner1 = obb1:getCorner(1)
+check("OBB corner1 x",        approx(corner1.x, 40))
+check("OBB corner1 y",        approx(corner1.y, 30))
+var corner3 = obb1:getCorner(3)
+check("OBB corner3 x",        approx(corner3.x, -20))
+check("OBB corner3 y",        approx(corner3.y, -10))
+
+-- Test 7: OBB vs OBB
+PRINT ""
+PRINT "-- OBB vs OBB --"
+var obba = OBB2D()
+obba:init(10, 10, 30, 20, 0)
+var obbb = OBB2D()
+obbb:init(50, 10, 30, 20, 0)
+var m7 = Collision2D.obbVsObb(obba, obbb)
+check("OBB overlap",          m7.hit == true)
+
+var obbc = OBB2D()
+obbc:init(200, 200, 30, 20, 0)
+var m8 = Collision2D.obbVsObb(obba, obbc)
+check("OBB no overlap",       m8.hit == false)
+
+-- Test 8: Point tests
+PRINT ""
+PRINT "-- Point Tests --"
+var ptbox = AABB()
+ptbox:init(10, 10, 100, 100)
+check("pointInAabb in",       Collision2D.pointInAabb(60, 60, ptbox))
+check("pointInAabb out",      Collision2D.pointInAabb(200, 60, ptbox) == false)
+
+var ptcirc = Circle2D()
+ptcirc:init(50, 50, 30)
+check("pointInCircle in",     Collision2D.pointInCircle(50, 50, ptcirc))
+check("pointInCircle out",    Collision2D.pointInCircle(200, 50, ptcirc) == false)
+
+var ptobb = OBB2D()
+ptobb:init(10, 10, 20, 10, 0)
+check("pointInObb in",        Collision2D.pointInObb(10, 10, ptobb))
+check("pointInObb out",       Collision2D.pointInObb(100, 10, ptobb) == false)
+
+-- Test 9: Segment vs Segment
+PRINT ""
+PRINT "-- Segment Tests --"
+var si1 = Collision2D.segmentVsSegment(10,10, 20,20, 10,20, 20,10)
+check("crossing hit",         si1.hit == true)
+check("crossing x~15",        approx(si1.x, 15))
+check("crossing y~15",        approx(si1.y, 15))
+
+var si2 = Collision2D.segmentVsSegment(10,10, 15,15, 16,10, 20,10)
+check("non-crossing miss",    si2.hit == false)
+
+-- Test 10: Ray vs AABB
+PRINT ""
+PRINT "-- Raycast vs AABB --"
+var rbox = AABB()
+rbox:init(20, 15, 30, 30)
+
+var r1 = Ray2D()
+r1:init(5, 30, 1, 0)
+var rh1 = Collision2D.rayVsAabb(r1, rbox)
+check("ray hits AABB",        rh1.hit == true)
+check("ray t value~15",       approx(rh1.t, 15))
+check("ray normal nx=-1",     approx(rh1.nx, -1))
+
+var r2 = Ray2D()
+r2:init(5, 100, 1, 0)
+var rh2 = Collision2D.rayVsAabb(r2, rbox)
+check("ray misses AABB",      rh2.hit == false)
+
+-- Test 11: Ray vs Circle
+PRINT ""
+PRINT "-- Raycast vs Circle --"
+var rcirc = Circle2D()
+rcirc:init(50, 10, 20)
+var r3 = Ray2D()
+r3:init(10, 10, 1, 0)
+var rh3 = Collision2D.rayVsCircle(r3, rcirc)
+check("ray hits circle",      rh3.hit == true)
+check("ray circle t~20",      approx(rh3.t, 20))
+
+var r4 = Ray2D()
+r4:init(10, 100, 1, 0)
+var rh4 = Collision2D.rayVsCircle(r4, rcirc)
+check("ray misses circle",    rh4.hit == false)
+
+-- Test 12: Manifold MTV
+PRINT ""
+PRINT "-- Manifold --"
+var mv = Manifold()
+mv:init()
+mv:set(true, 15, 1.0, 0.0)
+var mtv = mv:getMTV()
+check("MTV x",                approx(mtv.x, 15))
+check("MTV y",                approx(mtv.y, 0))
+mv:flip()
+check("manifold flip",        approx(mv.nx, -1.0))
+
+-- Test 13: CollisionGrid (string keys)
+PRINT ""
+PRINT "-- CollisionGrid --"
+var grid = CollisionGrid()
+grid:init(64)
+grid:insert(1, 10, 10, 32, 32)
+grid:insert(2, 60, 10, 32, 32)
+grid:insert(3, 300, 300, 32, 32)
+check("grid count 3",         grid:getObjectCount() == 3)
+
+var near = grid:query(10, 10, 90, 90)
+check("grid finds 2 near",    len(near) >= 2)
+
+var far_res = grid:query(500, 500, 10, 10)
+check("grid far miss",        len(far_res) == 0)
+
+grid:remove(1)
+check("grid remove count",    grid:getObjectCount() == 2)
+
+var rad_res = grid:queryRadius(80, 26, 80)
+check("grid radius query",    len(rad_res) >= 1)
+
+-- Test 14: CollisionGrid negative coordinates
+var grid2 = CollisionGrid()
+grid2:init(32)
+grid2:insert(10, -50, -50, 20, 20)
+grid2:insert(11, 50, 50, 20, 20)
+check("grid negative coord insert",  grid2:getObjectCount() == 2)
+var neg_res = grid2:query(-60, -60, 30, 30)
+check("grid negative coord query",   len(neg_res) >= 1)
+
+-- Test 15: SpatialList
+PRINT ""
+PRINT "-- SpatialList --"
+var slist = SpatialList()
+slist:init()
+slist:add(1, 10, 10, 50, 50)
+slist:add(2, 40, 40, 50, 50)
+slist:add(3, 300, 300, 50, 50)
+check("spatiallist count",    slist:getCount() == 3)
+
+var found = slist:query(30, 30, 60, 60)
+check("spatiallist query",    len(found) >= 1)
+
+var circfound = slist:queryCircle(35, 35, 40)
+check("spatiallist radius",   len(circfound) >= 1)
+
+-- Test 16: Distance helpers
+PRINT ""
+PRINT "-- Distance Helpers --"
+var distbox = AABB()
+distbox:init(10, 10, 20, 20)
+check("dist inside=0",        approx(Collision2D.distPointAabb(20, 20, distbox), 0))
+check("dist outside",         approx(Collision2D.distPointAabb(5, 20, distbox), 5))
+
+var dca = Circle2D()
+dca:init(10, 10, 10)
+var dcb = Circle2D()
+dcb:init(40, 10, 10)
+check("circle dist no ov",    approx(Collision2D.distCircleCircle(dca, dcb), 10))
+
+var dcc = Circle2D()
+dcc:init(15, 10, 10)
+check("circle dist overlap",  Collision2D.distCircleCircle(dca, dcc) < 0)
+
+-- Test 17: Closest point
+PRINT ""
+PRINT "-- Closest Point --"
+var cpbox = AABB()
+cpbox:init(10, 10, 50, 50)
+var cp = Collision2D.closestPointAabb(70, 35, cpbox)
+check("closest AABB x",       approx(cp.x, 60))
+check("closest AABB y",       approx(cp.y, 35))
+
+var sp = Collision2D.closestPointSegment(15, 10, 10, 10, 20, 10)
+check("closest seg x",        approx(sp.x, 15))
+check("closest seg y",        approx(sp.y, 10))
+
+-- Test 18: Sweep AABB
+PRINT ""
+PRINT "-- Sweep AABB --"
+var swa = AABB()
+swa:init(10, 10, 20, 20)
+var swb = AABB()
+swb:init(60, 10, 20, 20)
+var swm1 = Collision2D.sweepAabb(swa, swb, 60, 0)
+check("sweep hit fast",       swm1.hit == true)
+
+var swm2 = Collision2D.sweepAabb(swa, swb, 5, 0)
+check("sweep miss slow",      swm2.hit == false)
+
+-- Test 19: AABB merge
+PRINT ""
+PRINT "-- AABB Merge --"
+var mba = AABB()
+mba:init(10, 10, 20, 20)
+var mbb = AABB()
+mbb:init(20, 20, 20, 20)
+var merged = mba:merge(mbb)
+check("merge x",              approx(merged.x, 10))
+check("merge y",              approx(merged.y, 10))
+check("merge w",              approx(merged.w, 30))
+check("merge h",              approx(merged.h, 30))
+
+-- Test 20: containsAABB
+PRINT ""
+PRINT "-- containsAABB --"
+var outer = AABB()
+outer:init(10, 10, 100, 100)
+var inner = AABB()
+inner:init(20, 20, 50, 50)
+check("containsAABB yes",     outer:containsAABB(inner))
+var notinner = AABB()
+notinner:init(20, 20, 200, 200)
+check("containsAABB no",      outer:containsAABB(notinner) == false)
+
+-- Final summary
+PRINT ""
+PRINT f"Results: {passed} passed, {failed} failed"
+if failed == 0 then
+  PRINT "All collision2d tests passed!"
+else
+  PRINT f"WARNING: {failed} test(s) failed"
+end

@@ -1,0 +1,10 @@
+var calls = 0
+
+func track()
+    calls = calls + 1
+    return calls
+end
+
+PRINT await track()
+await track()
+PRINT calls

@@ -1,0 +1,5 @@
+error[LPP1004]: expected '(' after method name (if this ':' is a ternary else-separator, put a space after it: c ? a : b) (got 'b')
+ --> <case>:4:17
+  |
+4 | var r = hot ? a:b
+  |                 ^

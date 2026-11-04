@@ -1,0 +1,422 @@
+-- scene/dialogue.lpp
+-- Lua++ Dialogue Tree System — branching conversations for RPGs/adventure games
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available strings: strlen,strsub,strupper,strlower,strfind,
+--   strformat, plus raw tostring/tonumber
+--
+-- Self-contained by design (no cross-file `require` of
+-- utils/localization.lpp, even though the {placeholder}
+-- interpolation here mirrors it), matching this stdlib's existing
+-- convention of every file being independently runnable/testable on
+-- its own.
+--
+-- Classes:
+--   DialogueChoice -- one branch option: text, target node, optional
+--                     condition + side effect
+--   DialogueNode   -- one line of dialogue: speaker, text, choices
+--                     and/or a linear auto-advance target
+--   DialogueTree   -- the full node graph + start node
+--   DialogueRunner -- walks a DialogueTree against a mutable context
+--                     (flags/variables), tracking history
+
+-- ============================================================
+-- DIALOGUECHOICE
+-- ============================================================
+
+Class DialogueChoice
+    var text = ""
+    var targetNodeId = ""
+    var condition = nil    -- optional func(context) -> bool; nil means always available
+    var onSelect = nil      -- optional func(context); side effect run when this choice is picked
+
+    constructor(text, targetNodeId, condition, onSelect)
+        self.text = text or ""
+        self.targetNodeId = targetNodeId or ""
+        self.condition = condition
+        self.onSelect = onSelect
+    end
+
+    func isAvailable(context)
+        if self.condition == nil then return true end
+        return self.condition(context)
+    end
+end
+
+-- ============================================================
+-- DIALOGUENODE
+-- ============================================================
+
+Class DialogueNode
+    var id = ""
+    var speaker = ""
+    var text = ""                -- may contain {placeholder} tokens, interpolated from context
+    var choices = nil              -- Array of DialogueChoice
+    var autoAdvanceTo = nil         -- nodeId, for linear (choice-less) progression; nil at a leaf/end node
+    var onEnter = nil               -- optional func(context); side effect run when this node becomes current
+
+    constructor(id, speaker, text)
+        self.id = id or ""
+        self.speaker = speaker or ""
+        self.text = text or ""
+        self.choices = Array()
+        self.autoAdvanceTo = nil
+        self.onEnter = nil
+    end
+
+    func addChoice(choice)
+        self.choices:push(choice)
+        return self
+    end
+
+    func setAutoAdvance(nodeId)
+        self.autoAdvanceTo = nodeId
+        return self
+    end
+
+    func setOnEnter(fn)
+        self.onEnter = fn
+        return self
+    end
+
+    func hasChoices()
+        return self.choices:len() > 0
+    end
+
+    -- A node is a dead end (conversation-ending) if it has no
+    -- choices AND no linear auto-advance target.
+    func isLeaf()
+        return not self:hasChoices() and self.autoAdvanceTo == nil
+    end
+end
+
+-- ============================================================
+-- DIALOGUETREE
+-- ============================================================
+
+Class DialogueTree
+    var nodes = nil          -- {} nodeId -> DialogueNode
+    var startNodeId = ""
+
+    constructor(startNodeId)
+        self.nodes = {}
+        self.startNodeId = startNodeId or ""
+    end
+
+    func addNode(node)
+        self.nodes[node.id] = node
+        return self
+    end
+
+    func getNode(nodeId)
+        return self.nodes[nodeId]
+    end
+
+    func hasNode(nodeId)
+        return self.nodes[nodeId] != nil
+    end
+end
+
+-- ============================================================
+-- DIALOGUERUNNER -- walks a tree against a mutable context
+-- ============================================================
+
+Class DialogueRunner
+    var tree = nil
+    var context = nil          -- plain {} table of flags/vars, shared with conditions/onSelect/onEnter/interpolation
+    var currentNodeId = nil
+    var history = nil            -- Array of every visited node id, oldest first
+
+    constructor(tree, context)
+        self.tree = tree
+        self.context = context or {}
+        self.currentNodeId = nil
+        self.history = Array()
+    end
+
+    func _enter(nodeId)
+        self.currentNodeId = nodeId
+        self.history:push(nodeId)
+        var node = self.tree:getNode(nodeId)
+        if node != nil and node.onEnter != nil then
+            node.onEnter(self.context)
+        end
+    end
+
+    -- Begins the conversation at the tree's start node. Safe to call
+    -- again to restart from scratch (clears history).
+    func start()
+        self.history = Array()
+        self:_enter(self.tree.startNodeId)
+        return self:getCurrentNode()
+    end
+
+    func getCurrentNode()
+        if self.currentNodeId == nil then return nil end
+        return self.tree:getNode(self.currentNodeId)
+    end
+
+    -- {placeholder}-interpolates the current node's text against
+    -- self.context (same token syntax as utils/localization.lpp, but
+    -- implemented independently here to keep this file self-contained).
+    -- An unmatched placeholder is left in the output as-is, so a
+    -- missing context variable is easy to spot during QA.
+    func getDisplayText()
+        var node = self:getCurrentNode()
+        if node == nil then return "" end
+        return dlg_interpolate(node.text, self.context)
+    end
+
+    func getSpeaker()
+        var node = self:getCurrentNode()
+        if node == nil then return "" end
+        return node.speaker
+    end
+
+    -- Returns an Array() of every currently-available DialogueChoice
+    -- on the current node (i.e. every choice whose condition passes,
+    -- or has no condition at all), in original order. UI code should
+    -- enumerate this list directly -- :choose() indexes into THIS
+    -- filtered list, not the node's raw (unfiltered) choice list.
+    func getAvailableChoices()
+        var node = self:getCurrentNode()
+        var result = Array()
+        if node == nil then return result end
+        var i = 1
+        var n = node.choices:len()
+        WHILE i <= n DO
+            var c = node.choices:get(i)
+            if c:isAvailable(self.context) then
+                result:push(c)
+            end
+            i += 1
+        END
+        return result
+    end
+
+    func isEnded()
+        var node = self:getCurrentNode()
+        if node == nil then return true end
+        return node:isLeaf()
+    end
+
+    -- Picks the `index`-th (1-based) currently-AVAILABLE choice,
+    -- applies its onSelect side effect (if any), then advances to its
+    -- target node and fires that node's onEnter. Returns the new
+    -- current node, or nil if `index` is out of range for the
+    -- available choices (nothing is changed in that case).
+    func choose(index)
+        var available = self:getAvailableChoices()
+        if index < 1 or index > available:len() then return nil end
+        var choice = available:get(index)
+        if choice.onSelect != nil then
+            choice.onSelect(self.context)
+        end
+        self:_enter(choice.targetNodeId)
+        return self:getCurrentNode()
+    end
+
+    -- Advances a choice-less (linear) node to its autoAdvanceTo
+    -- target. Returns nil (and does nothing) if the current node has
+    -- choices (use :choose() instead) or is already a leaf/end node.
+    func advance()
+        var node = self:getCurrentNode()
+        if node == nil then return nil end
+        if node:hasChoices() then return nil end
+        if node.autoAdvanceTo == nil then return nil end
+        self:_enter(node.autoAdvanceTo)
+        return self:getCurrentNode()
+    end
+end
+
+func dlg_interpolate(template, params)
+    if params == nil then return template end
+    var out = ""
+    var n = strlen(template)
+    var i = 1
+    WHILE i <= n DO
+        var c = strsub(template, i, i)
+        if c == "{" then
+            var closePos = dlg_findFrom(template, "}", i + 1)
+            if closePos == nil then
+                out = out .. strsub(template, i, n)
+                i = n + 1
+            else
+                var key = strsub(template, i + 1, closePos - 1)
+                var val = params[key]
+                if val != nil then
+                    out = out .. tostring(val)
+                else
+                    out = out .. strsub(template, i, closePos)
+                end
+                i = closePos + 1
+            end
+        else
+            out = out .. c
+            i += 1
+        end
+    END
+    return out
+end
+
+func dlg_findFrom(s, needle, fromIdx)
+    var n = strlen(s)
+    var i = fromIdx
+    WHILE i <= n DO
+        if strsub(s, i, i) == needle then return i end
+        i += 1
+    END
+    return nil
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func dlg_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func dlg_run_tests()
+    PRINT "=== scene/dialogue.lpp self-tests ==="
+
+    -- Test 1: interpolation helper, standalone
+    dlg_check("interpolation fills a matching placeholder",
+        dlg_interpolate("Hello, {name}!", {name = "Sam"}) == "Hello, Sam!")
+    dlg_check("interpolation leaves an unmatched placeholder untouched",
+        dlg_interpolate("Hello, {name}!", {}) == "Hello, {name}!")
+
+    -- Build a small branching tree:
+    --   greet -> (linear) -> question
+    --   question -> choice A (always) -> pathA
+    --            -> choice B (needs hasKey=true) -> pathB
+    --   pathA, pathB -> leaves (end of conversation)
+    var tree = DialogueTree("greet")
+
+    var greetNode = DialogueNode("greet", "Guard", "Halt, {playerName}!")
+    greetNode:setAutoAdvance("question")
+    tree:addNode(greetNode)
+
+    var questionNode = DialogueNode("question", "Guard", "State your business.")
+    questionNode:addChoice(DialogueChoice("I'm just passing through.", "pathA", nil, nil))
+    questionNode:addChoice(DialogueChoice(
+        "I have the key.", "pathB",
+        func(ctx) return ctx.hasKey == true end,
+        func(ctx) ctx.usedKey = true end
+    ))
+    tree:addNode(questionNode)
+
+    var pathANode = DialogueNode("pathA", "Guard", "Move along, then.")
+    tree:addNode(pathANode)
+
+    var pathBNode = DialogueNode("pathB", "Guard", "Ah, very well. Enter.")
+    tree:addNode(pathBNode)
+
+    -- Test 2: start() enters the tree's start node
+    var runner = DialogueRunner(tree, {playerName = "Kael", hasKey = false})
+    runner:start()
+    dlg_check("start() enters the tree's designated start node",
+        runner.currentNodeId == "greet")
+
+    -- Test 3: getDisplayText interpolates the current node's text
+    dlg_check("getDisplayText interpolates context variables",
+        runner:getDisplayText() == "Halt, Kael!")
+
+    -- Test 4: getSpeaker returns the current node's speaker
+    dlg_check("getSpeaker returns the current node's speaker", runner:getSpeaker() == "Guard")
+
+    -- Test 5: a choice-less linear node is not "ended" (it has an auto-advance target)
+    dlg_check("a linear node with an auto-advance target is not ended", not runner:isEnded())
+
+    -- Test 6: advance() moves a linear node forward
+    runner:advance()
+    dlg_check("advance() moves to the autoAdvanceTo target", runner.currentNodeId == "question")
+
+    -- Test 7: without hasKey, only the "passing through" choice is available
+    var choices1 = runner:getAvailableChoices()
+    dlg_check("a condition-gated choice is hidden when its condition fails",
+        choices1:len() == 1 and choices1:get(1).text == "I'm just passing through.")
+
+    -- Test 8: choose() on the only available choice advances correctly
+    var freshRunner = DialogueRunner(tree, {playerName = "Kael", hasKey = false})
+    freshRunner:start()
+    freshRunner:advance()
+    freshRunner:choose(1)
+    dlg_check("choose() on the passing-through option leads to pathA",
+        freshRunner.currentNodeId == "pathA")
+
+    -- Test 9: a leaf node (no choices, no auto-advance) reports isEnded() == true
+    dlg_check("a node with no choices and no auto-advance target is ended",
+        freshRunner:isEnded())
+
+    -- Test 10: with hasKey=true, BOTH choices are available
+    var keyRunner = DialogueRunner(tree, {playerName = "Kael", hasKey = true})
+    keyRunner:start()
+    keyRunner:advance()
+    var choices2 = keyRunner:getAvailableChoices()
+    dlg_check("a condition-gated choice appears once its condition passes",
+        choices2:len() == 2)
+
+    -- Test 11: choosing the condition-gated choice runs its onSelect side effect
+    keyRunner:choose(2)  -- "I have the key." (2nd available choice, since both are shown)
+    dlg_check("choosing a choice with an onSelect effect mutates the context",
+        keyRunner.context.usedKey == true)
+    dlg_check("choosing the key-branch leads to pathB",
+        keyRunner.currentNodeId == "pathB")
+
+    -- Test 12: history records every visited node, in order
+    dlg_check("history records the full path taken through the conversation",
+        keyRunner.history:get(1) == "greet" and
+        keyRunner.history:get(2) == "question" and
+        keyRunner.history:get(3) == "pathB")
+
+    -- Test 13: choose() with an out-of-range index does nothing
+    var boundsRunner = DialogueRunner(tree, {playerName = "X", hasKey = false})
+    boundsRunner:start()
+    boundsRunner:advance()
+    var before = boundsRunner.currentNodeId
+    var result = boundsRunner:choose(99)
+    dlg_check("choose() with an out-of-range index returns nil", result == nil)
+    dlg_check("choose() with an out-of-range index leaves the node unchanged",
+        boundsRunner.currentNodeId == before)
+
+    -- Test 14: advance() does nothing on a node that has choices (must use choose() instead)
+    var noAdvanceRunner = DialogueRunner(tree, {playerName = "X", hasKey = false})
+    noAdvanceRunner:start()
+    noAdvanceRunner:advance()  -- now at "question", which HAS choices
+    var beforeQ = noAdvanceRunner.currentNodeId
+    noAdvanceRunner:advance()  -- should be a no-op
+    dlg_check("advance() is a no-op on a node with choices",
+        noAdvanceRunner.currentNodeId == beforeQ)
+
+    -- Test 15: onEnter fires when a node becomes current
+    var enterCount = 0
+    var onEnterNode = DialogueNode("special", "NPC", "Hi there.")
+    onEnterNode:setOnEnter(func(ctx) enterCount = enterCount + 1 end)
+    var soloTree = DialogueTree("special")
+    soloTree:addNode(onEnterNode)
+    var soloRunner = DialogueRunner(soloTree, {})
+    soloRunner:start()
+    dlg_check("onEnter fires exactly once when its node becomes current", enterCount == 1)
+
+    -- Test 16: restarting via start() again resets history
+    keyRunner:start()
+    dlg_check("calling start() again resets history to just the start node",
+        keyRunner.history:len() == 1 and keyRunner.history:get(1) == "greet")
+
+    -- Test 17: hasNode / getNode on the tree
+    dlg_check("tree hasNode is true for a registered node id", tree:hasNode("pathA"))
+    dlg_check("tree hasNode is false for an unregistered node id", not tree:hasNode("nope"))
+    dlg_check("tree getNode returns the correct node object",
+        tree:getNode("pathB").speaker == "Guard")
+
+    PRINT "=== All scene/dialogue.lpp tests passed ==="
+end
+
+if __MAIN__ then dlg_run_tests() end

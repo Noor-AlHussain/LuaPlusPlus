@@ -1,0 +1,6 @@
+-- expect: none
+for i = 1, 3 do
+  PRINT(i)
+end
+var n = 0
+while n < 2 do n = n + 1 end

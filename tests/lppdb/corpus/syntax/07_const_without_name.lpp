@@ -1,0 +1,3 @@
+-- expect: LPP1005 line=2
+const = 5
+PRINT(1)

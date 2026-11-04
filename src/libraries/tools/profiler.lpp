@@ -1,0 +1,771 @@
+-- Lua++ Profiler Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 09 -- tools/profiler.lpp
+--
+-- Performance profiling, debugging, hot reload,
+-- asset loading, logging, inspector
+
+-- ============================================================
+-- TIMER SAMPLE -- single performance measurement
+-- ============================================================
+
+Class PerfSample
+    var name      = ""
+    var startTime = 0
+    var endTime   = 0
+    var elapsed   = 0
+    var callCount = 0
+    var totalTime = 0
+    var minTime   = 1e9
+    var maxTime   = 0
+    var active    = false
+
+    func init(sampleName)
+        self.name      = sampleName ?? "sample"
+        self.callCount = 0
+        self.totalTime = 0
+        self.minTime   = 1e9
+        self.maxTime   = 0
+        self.active    = false
+    end
+
+    func begin()
+        self.startTime = 0
+        self.active    = true
+    end
+
+    func finish(elapsed)
+        self.active     = false
+        self.elapsed    = elapsed
+        self.totalTime  = self.totalTime + elapsed
+        self.callCount  = self.callCount + 1
+        IF elapsed < self.minTime THEN self.minTime = elapsed END
+        IF elapsed > self.maxTime THEN self.maxTime = elapsed END
+    end
+
+    func average()
+        IF self.callCount == 0 THEN return 0 END
+        return self.totalTime / self.callCount
+    end
+
+    func reset()
+        self.callCount = 0
+        self.totalTime = 0
+        self.minTime   = 1e9
+        self.maxTime   = 0
+        self.elapsed   = 0
+        self.active    = false
+    end
+
+    func toString()
+        return f"Sample[{self.name}] avg={self.average()} calls={self.callCount}"
+    end
+end
+
+-- ============================================================
+-- PROFILER -- performance measurement system
+-- ============================================================
+
+Class Profiler
+    var samples      = nil
+    var frameCount   = 0
+    var frameTime    = 0
+    var fps          = 0
+    var fpsSmooth    = 0
+    var fpsSamples   = 60
+    var fpsHistory   = nil
+    var fpsHead      = 0
+    var enabled      = true
+    var paused       = false
+    var reportRate   = 1.0
+    var reportTimer  = 0
+    var onReport     = nil
+    var totalFrames  = 0
+    var peakFPS      = 0
+    var lowestFPS    = 1e9
+    var avgFPS       = 0
+    var memUsage     = 0
+
+    func init()
+        self.samples    = {}
+        self.fpsHistory = Array()
+        FOR i = 1, self.fpsSamples DO
+            push(self.fpsHistory, 0)
+        END
+        self.fpsHead    = 1
+        self.frameCount = 0
+        self.totalFrames = 0
+    end
+
+    func beginSample(name)
+        IF not self.enabled or self.paused THEN return END
+        IF self.samples[name] == nil THEN
+            var s = PerfSample()
+            s.init(name)
+            self.samples[name] = s
+        END
+        self.samples[name].begin()
+    end
+
+    func endSample(name, elapsed)
+        IF not self.enabled or self.paused THEN return END
+        IF self.samples[name] != nil THEN
+            self.samples[name].finish(elapsed ?? 0)
+        END
+    end
+
+    func beginFrame(dt)
+        IF not self.enabled THEN return END
+        self.frameTime   = dt
+        self.fps         = IF dt > 0 THEN 1 / dt ELSE 0 END
+        self.fpsHistory[self.fpsHead] = self.fps
+        self.fpsHead     = (self.fpsHead % self.fpsSamples) + 1
+        self.frameCount += 1
+        self.totalFrames += 1
+        IF self.fps > self.peakFPS   THEN self.peakFPS   = self.fps END
+        IF self.fps < self.lowestFPS and self.fps > 0 THEN
+            self.lowestFPS = self.fps
+        END
+        var sum = 0
+        FOR i = 1, self.fpsSamples DO
+            sum = sum + self.fpsHistory[i]
+        END
+        self.fpsSmooth = sum / self.fpsSamples
+        self.avgFPS    = (self.avgFPS * (self.totalFrames - 1) + self.fps)
+                         / self.totalFrames
+    end
+
+    func endFrame(dt)
+        IF not self.enabled THEN return END
+        self.reportTimer = self.reportTimer + dt
+        IF self.reportTimer >= self.reportRate THEN
+            self.reportTimer = 0
+            self.frameCount  = 0
+            IF self.onReport != nil THEN
+                self.onReport(self)
+            END
+        END
+    end
+
+    func getSample(name)
+        return self.samples[name]
+    end
+
+    func resetSample(name)
+        IF self.samples[name] != nil THEN
+            self.samples[name].reset()
+        END
+    end
+
+    func resetAll()
+        FOR name, sample IN self.samples DO
+            sample.reset()
+        END
+        self.frameCount  = 0
+        self.totalFrames = 0
+        self.peakFPS     = 0
+        self.lowestFPS   = 1e9
+        self.avgFPS      = 0
+    end
+
+    func getFPS()       return floor(self.fps)       end
+    func getSmoothFPS() return floor(self.fpsSmooth) end
+    func getPeakFPS()   return floor(self.peakFPS)   end
+    func getLowestFPS() return floor(self.lowestFPS) end
+    func getAvgFPS()    return floor(self.avgFPS)    end
+
+    func pause()  self.paused = true  end
+    func resume() self.paused = false end
+
+    func enable()  self.enabled = true  end
+    func disable() self.enabled = false end
+
+    func setReportRate(r) self.reportRate = r   return self end
+    func setOnReport(fn)  self.onReport   = fn  return self end
+
+    func report()
+        PRINT(f"FPS: {self.getFPS()} (smooth={self.getSmoothFPS()})")
+        PRINT(f"Peak: {self.getPeakFPS()} Low: {self.getLowestFPS()}")
+        PRINT(f"Frames: {self.totalFrames}")
+        FOR name, sample IN self.samples DO
+            PRINT(f"  {name}: avg={sample.average()} calls={sample.callCount}")
+        END
+    end
+
+    func toString()
+        return f"Profiler[fps={self.getFPS()} frames={self.totalFrames}]"
+    end
+end
+
+-- ============================================================
+-- LOGGER -- structured game logging
+-- ============================================================
+
+Class LogLevel
+    static var DEBUG   = 0
+    static var INFO    = 1
+    static var WARNING = 2
+    static var ERROR   = 3
+    static var FATAL   = 4
+
+    static func name(level)
+        IF level == 0 THEN return "DEBUG"   END
+        IF level == 1 THEN return "INFO"    END
+        IF level == 2 THEN return "WARNING" END
+        IF level == 3 THEN return "ERROR"   END
+        IF level == 4 THEN return "FATAL"   END
+        return "UNKNOWN"
+    end
+end
+
+Class LogEntry
+    var level    = 0
+    var message  = ""
+    var tag      = ""
+    var frame    = 0
+    var time     = 0
+
+    func init(lvl, msg, tag, frame)
+        self.level   = lvl   ?? 0
+        self.message = msg   ?? ""
+        self.tag     = tag   ?? "general"
+        self.frame   = frame ?? 0
+    end
+
+    func toString()
+        return f"[{LogLevel.name(self.level)}][{self.tag}] {self.message}"
+    end
+end
+
+Class Logger
+    var entries      = nil
+    var maxEntries   = 1000
+    var minLevel     = 0       -- minimum level to log
+    var outputs      = nil     -- list of output functions
+    var filters      = nil     -- tag filters (empty = all)
+    var frame        = 0
+    var enabled      = true
+    var timestamps   = false
+
+    func init()
+        self.entries  = ArrayList()
+        self.entries.init()
+        self.outputs  = ArrayList()
+        self.outputs.init()
+        self.filters  = ArrayList()
+        self.filters.init()
+        -- default output: print
+        self.outputs.push(func(entry) PRINT(entry.toString()) end)
+    end
+
+    func log(level, message, tag)
+        IF not self.enabled THEN return self END
+        IF level < self.minLevel THEN return self END
+        var entry = LogEntry()
+        entry.init(level, message, tag ?? "general", self.frame)
+        -- check tag filter
+        IF not self.filters.isEmpty() THEN
+            var allowed = false
+            FOR i = 1, self.filters.size DO
+                IF self.filters.get(i) == entry.tag THEN
+                    allowed = true
+                END
+            END
+            IF not allowed THEN return self END
+        END
+        self.entries.push(entry)
+        IF self.entries.size > self.maxEntries THEN
+            self.entries.skip(1)
+        END
+        FOR i = 1, self.outputs.size DO
+            self.outputs.get(i)(entry)
+        END
+        return self
+    end
+
+    func debug(msg, tag)   return self.log(0, msg, tag) end
+    func info(msg, tag)    return self.log(1, msg, tag) end
+    func warning(msg, tag) return self.log(2, msg, tag) end
+    func error(msg, tag)   return self.log(3, msg, tag) end
+    func fatal(msg, tag)   return self.log(4, msg, tag) end
+
+    func addOutput(fn)
+        self.outputs.push(fn)
+        return self
+    end
+
+    func addFilter(tag)
+        self.filters.push(tag)
+        return self
+    end
+
+    func clearFilters()
+        self.filters.clear()
+        return self
+    end
+
+    func getEntries(level, tag)
+        IF level == nil and tag == nil THEN return self.entries END
+        var result = ArrayList()
+        result.init()
+        FOR i = 1, self.entries.size DO
+            var e = self.entries.get(i)
+            var levelOk = level == nil or e.level == level
+            var tagOk   = tag   == nil or e.tag   == tag
+            IF levelOk and tagOk THEN result.push(e) END
+        END
+        return result
+    end
+
+    func clear()
+        self.entries.clear()
+        return self
+    end
+
+    func setMinLevel(l)   self.minLevel = l  return self end
+    func setEnabled(e)    self.enabled  = e  return self end
+    func setMaxEntries(n) self.maxEntries = n return self end
+
+    func entryCount() return self.entries.size end
+
+    func toString()
+        return f"Logger[{self.entryCount()} entries]"
+    end
+end
+
+-- ============================================================
+-- HOT RELOAD -- watch files and reload on change
+-- ============================================================
+
+Class WatchedFile
+    var path        = ""
+    var lastModified = 0
+    var onReload    = nil
+    var reloadCount = 0
+    var enabled     = true
+
+    func init(filePath, callback)
+        self.path     = filePath  ?? ""
+        self.onReload = callback
+        self.reloadCount = 0
+        self.enabled  = true
+    end
+
+    func check(currentModified)
+        IF not self.enabled THEN return false END
+        IF currentModified > self.lastModified THEN
+            self.lastModified = currentModified
+            self.reloadCount += 1
+            IF self.onReload != nil THEN
+                self.onReload(self.path)
+            END
+            return true
+        END
+        return false
+    end
+
+    func toString()
+        return f"Watch[{self.path}] reloads={self.reloadCount}"
+    end
+end
+
+Class HotReload
+    var watches      = nil
+    var checkInterval = 0.5
+    var checkTimer   = 0
+    var enabled      = true
+    var totalReloads = 0
+    var onAnyReload  = nil
+    var paused       = false
+
+    func init()
+        self.watches  = {}
+        self.enabled  = true
+        self.paused   = false
+    end
+
+    func watch(path, callback)
+        var wf = WatchedFile()
+        wf.init(path, callback)
+        self.watches[path] = wf
+        return wf
+    end
+
+    func unwatch(path)
+        self.watches[path] = nil
+        return self
+    end
+
+    func forceReload(path)
+        var wf = self.watches[path]
+        IF wf != nil and wf.onReload != nil THEN
+            wf.onReload(path)
+            wf.reloadCount += 1
+            self.totalReloads += 1
+        END
+        return self
+    end
+
+    func forceReloadAll()
+        FOR path, wf IN self.watches DO
+            IF wf.enabled THEN
+                self.forceReload(path)
+            END
+        END
+        return self
+    end
+
+    func update(dt)
+        IF not self.enabled or self.paused THEN return END
+        self.checkTimer = self.checkTimer + dt
+        IF self.checkTimer >= self.checkInterval THEN
+            self.checkTimer = 0
+            self.checkAll()
+        END
+    end
+
+    func checkAll()
+        FOR path, wf IN self.watches DO
+            IF wf.enabled THEN
+                -- in real impl: get file mtime via FFI
+                -- here we just call check with simulated time
+            END
+        END
+    end
+
+    func setInterval(i) self.checkInterval = i return self end
+    func setPaused(p)   self.paused = p         return self end
+    func setEnabled(e)  self.enabled = e        return self end
+    func setOnAnyReload(fn) self.onAnyReload = fn return self end
+
+    func watchCount()
+        var count = 0
+        FOR k, v IN self.watches DO count += 1 END
+        return count
+    end
+
+    func toString()
+        return f"HotReload[watches={self.watchCount()} reloads={self.totalReloads}]"
+    end
+end
+
+-- ============================================================
+-- ASSET LOADER -- centralized resource management
+-- ============================================================
+
+Class AssetType
+    static var TEXTURE = "texture"
+    static var SOUND   = "sound"
+    static var FONT    = "font"
+    static var DATA    = "data"
+    static var SHADER  = "shader"
+    static var SCRIPT  = "script"
+end
+
+Class Asset
+    var id       = 0
+    var path     = ""
+    var type     = "unknown"
+    var loaded   = false
+    var loading  = false
+    var failed   = false
+    var data     = nil
+    var useCount = 0
+    var size     = 0
+
+    func init(path, assetType)
+        self.path    = path      ?? ""
+        self.type    = assetType ?? "unknown"
+        self.loaded  = false
+        self.loading = false
+        self.failed  = false
+        self.useCount = 0
+    end
+
+    func acquire()
+        self.useCount += 1
+        return self
+    end
+
+    func release()
+        self.useCount -= 1
+        IF self.useCount < 0 THEN self.useCount = 0 END
+    end
+
+    func isInUse() return self.useCount > 0 end
+
+    func toString()
+        return f"Asset[{self.type}:{self.path}] loaded={self.loaded}"
+    end
+end
+
+Class AssetLoader
+    var assets       = nil
+    var loadQueue    = nil
+    var loaded       = 0
+    var failed       = 0
+    var total        = 0
+    var basePath     = ""
+    var onProgress   = nil
+    var onComplete   = nil
+    var onError      = nil
+    var autoUnload   = false
+    var nextId       = 1
+
+    func init(basePath)
+        self.assets    = {}
+        self.loadQueue = ArrayList()
+        self.loadQueue.init()
+        self.basePath  = basePath ?? ""
+        self.loaded    = 0
+        self.failed    = 0
+        self.total     = 0
+    end
+
+    func fullPath(path)
+        IF self.basePath == "" THEN return path END
+        return self.basePath .. "/" .. path
+    end
+
+    func add(path, assetType)
+        var fullP = self.fullPath(path)
+        IF self.assets[fullP] != nil THEN
+            return self.assets[fullP]
+        END
+        var asset    = Asset()
+        asset.init(fullP, assetType)
+        asset.id     = self.nextId
+        self.nextId += 1
+        self.assets[fullP] = asset
+        self.loadQueue.push(asset)
+        self.total += 1
+        return asset
+    end
+
+    func addTexture(path)  return self.add(path, AssetType.TEXTURE) end
+    func addSound(path)    return self.add(path, AssetType.SOUND)   end
+    func addFont(path)     return self.add(path, AssetType.FONT)    end
+    func addData(path)     return self.add(path, AssetType.DATA)    end
+
+    func get(path)
+        var fullP = self.fullPath(path)
+        return self.assets[fullP]
+    end
+
+    func loadOne()
+        IF self.loadQueue.isEmpty() THEN return false END
+        var asset      = self.loadQueue.pop()
+        asset.loading  = true
+        -- via FFI: actually load the asset
+        asset.loaded   = true
+        asset.loading  = false
+        self.loaded   += 1
+        IF self.onProgress != nil THEN
+            self.onProgress(self.loaded, self.total, asset)
+        END
+        IF self.loaded >= self.total and self.onComplete != nil THEN
+            self.onComplete()
+        END
+        return true
+    end
+
+    func loadAll()
+        WHILE not self.loadQueue.isEmpty() DO
+            self.loadOne()
+        END
+        return self
+    end
+
+    func loadAsync(maxPerFrame)
+        var count = 0
+        var limit = maxPerFrame ?? 1
+        WHILE not self.loadQueue.isEmpty() and count < limit DO
+            self.loadOne()
+            count += 1
+        END
+    end
+
+    func unload(path)
+        var fullP = self.fullPath(path)
+        var asset = self.assets[fullP]
+        IF asset != nil and not asset.isInUse() THEN
+            asset.loaded = false
+            asset.data   = nil
+        END
+        return self
+    end
+
+    func unloadUnused()
+        FOR path, asset IN self.assets DO
+            IF not asset.isInUse() THEN
+                asset.loaded = false
+                asset.data   = nil
+            END
+        END
+        return self
+    end
+
+    func progress()
+        IF self.total == 0 THEN return 1 END
+        return self.loaded / self.total
+    end
+
+    func isDone()    return self.loadQueue.isEmpty() end
+    func assetCount() return self.total end
+    func loadedCount() return self.loaded end
+
+    func setBasePath(p)    self.basePath  = p   return self end
+    func setOnProgress(fn) self.onProgress = fn return self end
+    func setOnComplete(fn) self.onComplete = fn return self end
+    func setOnError(fn)    self.onError    = fn return self end
+
+    func toString()
+        return f"AssetLoader[{self.loaded}/{self.total}]"
+    end
+end
+
+-- ============================================================
+-- INSPECTOR -- runtime object inspection
+-- ============================================================
+
+Class Inspector
+    var enabled     = true
+    var target      = nil
+    var history     = nil
+    var maxHistory  = 50
+    var watchers    = nil
+
+    func init()
+        self.history  = ArrayList()
+        self.history.init()
+        self.watchers = {}
+    end
+
+    func inspect(obj, label)
+        IF not self.enabled THEN return end
+        self.target = obj
+        var entry = {obj = obj, label = label ?? "inspect"}
+        self.history.push(entry)
+        IF self.history.size > self.maxHistory THEN
+            self.history.skip(1)
+        END
+    end
+
+    func watch(name, getFn)
+        self.watchers[name] = getFn
+        return self
+    end
+
+    func unwatch(name)
+        self.watchers[name] = nil
+        return self
+    end
+
+    func getWatchValues()
+        var values = {}
+        FOR name, fn IN self.watchers DO
+            values[name] = fn()
+        END
+        return values
+    end
+
+    func printWatches()
+        FOR name, fn IN self.watchers DO
+            var v = fn()
+            PRINT(f"  {name} = {tostring(v)}")
+        END
+    end
+
+    func historyCount() return self.history.size end
+
+    func setEnabled(e)  self.enabled = e return self end
+
+    func toString()
+        return f"Inspector[history={self.historyCount()}]"
+    end
+end
+
+-- ============================================================
+-- DEBUG DRAW -- visual debugging helpers
+-- ============================================================
+
+Class DebugDraw
+    var enabled    = true
+    var commands   = nil
+    var persistent = false
+    var lifetime   = 0      -- 0 = one frame only
+
+    func init()
+        self.commands = ArrayList()
+        self.commands.init()
+    end
+
+    func circle(x, y, r, cr, cg, cb)
+        IF not self.enabled THEN return self END
+        self.commands.push({
+            type = "circle",
+            x = x, y = y, r = r,
+            cr = cr ?? 1, cg = cg ?? 0, cb = cb ?? 0
+        })
+        return self
+    end
+
+    func rect(x, y, w, h, cr, cg, cb)
+        IF not self.enabled THEN return self END
+        self.commands.push({
+            type = "rect",
+            x = x, y = y, w = w, h = h,
+            cr = cr ?? 0, cg = cg ?? 1, cb = cb ?? 0
+        })
+        return self
+    end
+
+    func line(x1, y1, x2, y2, cr, cg, cb)
+        IF not self.enabled THEN return self END
+        self.commands.push({
+            type = "line",
+            x = x1, y = y1, x2 = x2, y2 = y2,
+            cr = cr ?? 1, cg = cg ?? 1, cb = cb ?? 0
+        })
+        return self
+    end
+
+    func point(x, y, size, cr, cg, cb)
+        IF not self.enabled THEN return self END
+        self.commands.push({
+            type = "point",
+            x = x, y = y, size = size ?? 4,
+            cr = cr ?? 1, cg = cg ?? 0, cb = cb ?? 1
+        })
+        return self
+    end
+
+    func text(msg, x, y, cr, cg, cb)
+        IF not self.enabled THEN return self END
+        self.commands.push({
+            type = "text",
+            msg = msg, x = x, y = y,
+            cr = cr ?? 1, cg = cg ?? 1, cb = cb ?? 1
+        })
+        return self
+    end
+
+    func vector(x, y, dx, dy, cr, cg, cb)
+        IF not self.enabled THEN return self END
+        self.line(x, y, x + dx, y + dy, cr, cg, cb)
+        return self
+    end
+
+    func clear()
+        self.commands.clear()
+        return self
+    end
+
+    func commandCount() return self.commands.size end
+    func setEnabled(e)  self.enabled = e return self end
+
+    func toString()
+        return f"DebugDraw[{self.commandCount()} cmds]"
+    end
+end

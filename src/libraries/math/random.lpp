@@ -1,0 +1,507 @@
+-- math/random.lpp
+-- Lua++ Seeded Random & Procedural Utilities Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random
+-- * No pow,atan,atan2,log,exp,tan,asin,acos,fmod
+--
+-- Why this exists: LuaJIT's built-in math.random() is process-global
+-- and unseedable from Lua++ source, which makes it useless for
+-- anything that needs reproducibility -- replays, deterministic
+-- procedural generation, netcode where both peers must agree on the
+-- same sequence, etc. Random gives every instance its own
+-- independent, seedable stream (xorshift32), plus the small toolbox
+-- of derived operations (range, chance, choice, shuffle, weighted
+-- pick, gaussian, 1D/2D value noise) that games actually reach for
+-- most often.
+--
+-- Classes:
+--   Random    -- seedable PRNG stream + derived helpers
+--   NoiseGen  -- seeded 1D/2D value noise (smoothed lattice noise)
+
+-- ============================================================
+-- CONSTANTS
+-- ============================================================
+
+var RND_PI  = 3.14159265358979
+var RND_TAU = 6.28318530717959
+
+-- ============================================================
+-- RANDOM -- seedable xorshift32 stream
+-- ============================================================
+
+Class Random
+    var state = 1
+
+    -- constructor(seed) — any nonzero integer seed; 0 is coerced to 1
+    -- since xorshift's fixed point at 0 would otherwise produce an
+    -- all-zero stream forever.
+    constructor(seed)
+        var s = floor(seed or 1)
+        if s == 0 then s = 1 end
+        if s < 0 then s = -s end
+        self.state = s
+    end
+
+    -- Advances the internal xorshift32 state and returns the raw
+    -- 32-bit-ish integer. Not intended to be called directly by
+    -- consumers -- use nextFloat/nextInt/range/etc below.
+    func _nextRaw()
+        var x = self.state
+        x = self:_xorShiftLeft(x, 13)
+        x = self:_xorShiftRight(x, 17)
+        x = self:_xorShiftLeft(x, 5)
+        -- keep the state in a safe positive double-representable
+        -- range (LuaJIT numbers are doubles; we don't have real
+        -- bitwise ops available on non-integers here, so the shifts
+        -- above are implemented arithmetically -- see below).
+        x = x - floor(x / 2147483647.0) * 2147483647.0
+        if x <= 0 then x = x + 2147483646.0 end
+        self.state = x
+        return x
+    end
+
+    -- Arithmetic stand-ins for `<<`/`>>` xorshift steps, since the
+    -- interpreter's available math surface doesn't guarantee bitwise
+    -- operators are usable on arbitrary doubles here. These combine
+    -- the source value with a scaled-and-wrapped version of itself,
+    -- which is sufficient entropy-mixing for gameplay-grade
+    -- randomness (not cryptographic use).
+    func _xorShiftLeft(x, bits)
+        var factor = 1.0
+        var i = 1
+        WHILE i <= bits DO
+            factor *= 2.0
+            i += 1
+        END
+        var shifted = x * factor
+        shifted = shifted - floor(shifted / 2147483647.0) * 2147483647.0
+        var mixed = x + shifted
+        mixed = mixed - floor(mixed / 2147483647.0) * 2147483647.0
+        if mixed <= 0 then mixed = mixed + 2147483646.0 end
+        return mixed
+    end
+
+    func _xorShiftRight(x, bits)
+        var divisor = 1.0
+        var i = 1
+        WHILE i <= bits DO
+            divisor *= 2.0
+            i += 1
+        END
+        var shifted = floor(x / divisor)
+        var mixed = x + shifted
+        mixed = mixed - floor(mixed / 2147483647.0) * 2147483647.0
+        if mixed <= 0 then mixed = mixed + 2147483646.0 end
+        return mixed
+    end
+
+    -- Reseed this stream from scratch.
+    func seed(s)
+        var v = floor(s or 1)
+        if v == 0 then v = 1 end
+        if v < 0 then v = -v end
+        self.state = v
+    end
+
+    -- Float uniformly distributed in [0, 1).
+    func nextFloat()
+        var raw = self:_nextRaw()
+        return raw / 2147483647.0
+    end
+
+    -- Integer uniformly distributed in [lo, hi] inclusive.
+    func nextInt(lo, hi)
+        var a = floor(lo)
+        var b = floor(hi)
+        if b < a then
+            var tmp = a
+            a = b
+            b = tmp
+        end
+        var span = b - a + 1
+        return a + floor(self:nextFloat() * span)
+    end
+
+    -- Float uniformly distributed in [lo, hi).
+    func range(lo, hi)
+        return lo + self:nextFloat() * (hi - lo)
+    end
+
+    -- true with probability `p` (0..1). Defaults to a fair 50/50.
+    func chance(p)
+        var threshold = p ?? 0.5
+        return self:nextFloat() < threshold
+    end
+
+    -- +1 or -1, each with 50% probability.
+    func sign()
+        if self:chance(0.5) then return 1 end
+        return -1
+    end
+
+    -- A uniformly random element from an Array()/ArrayList (must
+    -- support :len() and :get(i)); returns nil for an empty
+    -- collection.
+    func choice(arr)
+        var n = arr:len()
+        if n <= 0 then return nil end
+        var i = self:nextInt(1, n)
+        return arr:get(i)
+    end
+
+    -- Shuffles `arr` in place using Fisher-Yates and also returns it,
+    -- for chaining. Requires :len()/:get(i)/:set(i,v).
+    func shuffle(arr)
+        var n = arr:len()
+        var i = n
+        WHILE i >= 2 DO
+            var j = self:nextInt(1, i)
+            var a = arr:get(i)
+            var b = arr:get(j)
+            arr:set(i, b)
+            arr:set(j, a)
+            i -= 1
+        END
+        return arr
+    end
+
+    -- Weighted pick: `items` and `weights` are parallel Arrays of the
+    -- same length (weight <= 0 entries are simply never selected).
+    -- Returns nil if all weights are zero/negative or the arrays are
+    -- empty.
+    func weightedChoice(items, weights)
+        var n = items:len()
+        if n <= 0 then return nil end
+        var total = 0.0
+        var i = 1
+        WHILE i <= n DO
+            var w = weights:get(i)
+            if w > 0 then total = total + w end
+            i += 1
+        END
+        if total <= 0 then return nil end
+        var roll = self:nextFloat() * total
+        var cumulative = 0.0
+        i = 1
+        WHILE i <= n DO
+            var w = weights:get(i)
+            if w > 0 then
+                cumulative = cumulative + w
+                if roll < cumulative then return items:get(i) end
+            end
+            i += 1
+        END
+        return items:get(n)
+    end
+
+    -- Approximately-normal (Gaussian) sample via the sum of 3 uniform
+    -- draws (Irwin-Hall/3 approximation) -- cheap, no log/sqrt-heavy
+    -- Box-Muller needed, and plenty good for gameplay variance
+    -- (loot rolls, damage spread, spawn timing jitter, etc). Mean 0,
+    -- roughly unit-scale spread before applying mean/stddev.
+    func gaussian(mean, stddev)
+        var m = mean ?? 0.0
+        var s = stddev ?? 1.0
+        var sum = self:nextFloat() + self:nextFloat() + self:nextFloat()
+        var centered = (sum - 1.5) * 1.6329931619  -- normalize to ~unit stddev
+        return m + centered * s
+    end
+
+    -- A random point uniformly inside the unit circle -- handy for
+    -- spawn scatter, muzzle spread, particle emission, etc. Returns a
+    -- table {x=..., y=...} (per the project's multi-return convention).
+    func insideUnitCircle()
+        var angle = self:nextFloat() * RND_TAU
+        var r = sqrt(self:nextFloat())
+        return {x = cos(angle) * r, y = sin(angle) * r}
+    end
+
+    -- A random point on the unit circle's edge (unit-length 2D
+    -- direction vector).
+    func onUnitCircle()
+        var angle = self:nextFloat() * RND_TAU
+        return {x = cos(angle), y = sin(angle)}
+    end
+end
+
+-- ============================================================
+-- NOISEGEN -- seeded 1D/2D value noise
+-- ============================================================
+-- Not Perlin/Simplex (those need gradient vectors and interpolation
+-- machinery this project's math surface makes expensive to build
+-- correctly); this is smoothed *value* noise -- deterministic
+-- per-seed, continuous, and good enough for terrain heightmaps,
+-- cloud/foliage scatter density, and other visual-only procedural
+-- uses. If true gradient noise is ever needed, this class's `seed`
+-- and lattice-hash approach is the right foundation to extend.
+
+Class NoiseGen
+    var seed = 1
+
+    constructor(seedVal)
+        var s = floor(seedVal or 1)
+        if s == 0 then s = 1 end
+        self.seed = s
+    end
+
+    -- Deterministic pseudo-random value in [0, 1) for an integer
+    -- lattice coordinate pair, derived from a hash of (x, y, seed).
+    -- Same inputs always produce the same output for a given seed.
+    func _hash(x, y)
+        var h = x * 374761393.0 + y * 668265263.0 + self.seed * 2147483.0
+        h = (h * h) - floor((h * h) / 999999937.0) * 999999937.0
+        if h < 0 then h = -h end
+        var frac = h / 999999937.0
+        return frac - floor(frac)
+    end
+
+    -- Smoothed 1D value noise at continuous position `x`.
+    func noise1D(x)
+        var xi = floor(x)
+        var xf = x - xi
+        var a = self:_hash(xi, 0)
+        var b = self:_hash(xi + 1, 0)
+        var t = xf * xf * (3 - 2 * xf)  -- smoothstep
+        return a + (b - a) * t
+    end
+
+    -- Smoothed 2D value noise at continuous position (x, y).
+    func noise2D(x, y)
+        var xi = floor(x)
+        var yi = floor(y)
+        var xf = x - xi
+        var yf = y - yi
+
+        var v00 = self:_hash(xi, yi)
+        var v10 = self:_hash(xi + 1, yi)
+        var v01 = self:_hash(xi, yi + 1)
+        var v11 = self:_hash(xi + 1, yi + 1)
+
+        var tx = xf * xf * (3 - 2 * xf)
+        var ty = yf * yf * (3 - 2 * yf)
+
+        var top    = v00 + (v10 - v00) * tx
+        var bottom = v01 + (v11 - v01) * tx
+        return top + (bottom - top) * ty
+    end
+
+    -- Fractal (multi-octave) 2D noise -- richer detail than a single
+    -- octave, still deterministic per-seed. `octaves` >= 1,
+    -- `persistence` in (0, 1) controls how quickly higher octaves'
+    -- contribution falls off (0.5 is a typical default).
+    func fractal2D(x, y, octaves, persistence)
+        var oct = floor(octaves or 4)
+        var pers = persistence or 0.5
+        var total = 0.0
+        var amplitude = 1.0
+        var frequency = 1.0
+        var maxValue = 0.0
+        var i = 1
+        WHILE i <= oct DO
+            total = total + self:noise2D(x * frequency, y * frequency) * amplitude
+            maxValue = maxValue + amplitude
+            amplitude *= pers
+            frequency *= 2.0
+            i += 1
+        END
+        return total / maxValue
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func rnd_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func rnd_run_tests()
+    PRINT "=== math/random.lpp self-tests ==="
+
+    -- Test 1: same seed -> identical sequence (determinism)
+    var r1 = Random(42)
+    var r2 = Random(42)
+    var seqA = Array()
+    var seqB = Array()
+    var i = 1
+    WHILE i <= 10 DO
+        seqA:push(r1:nextFloat())
+        seqB:push(r2:nextFloat())
+        i += 1
+    END
+    var identical = true
+    i = 1
+    WHILE i <= 10 DO
+        if seqA:get(i) != seqB:get(i) then identical = false end
+        i += 1
+    END
+    rnd_check("same seed produces identical sequences", identical)
+
+    -- Test 2: different seeds -> (almost certainly) different sequences
+    var r3 = Random(7)
+    var different = false
+    i = 1
+    WHILE i <= 10 DO
+        if seqA:get(i) != r3:nextFloat() then different = true end
+        i += 1
+    END
+    rnd_check("different seeds diverge", different)
+
+    -- Test 3: nextFloat() stays within [0, 1)
+    var inRange = true
+    var rf = Random(99)
+    i = 1
+    WHILE i <= 200 DO
+        var v = rf:nextFloat()
+        if v < 0 or v >= 1 then inRange = false end
+        i += 1
+    END
+    rnd_check("nextFloat stays within [0, 1)", inRange)
+
+    -- Test 4: nextInt(lo, hi) stays within bounds, inclusive
+    var ri = Random(123)
+    var intInRange = true
+    i = 1
+    WHILE i <= 200 DO
+        var v = ri:nextInt(5, 9)
+        if v < 5 or v > 9 then intInRange = false end
+        i += 1
+    END
+    rnd_check("nextInt stays within [lo, hi]", intInRange)
+
+    -- Test 5: seed(0) doesn't get stuck at the fixed point
+    var rz = Random(0)
+    var a0 = rz:nextFloat()
+    var b0 = rz:nextFloat()
+    rnd_check("seed(0) coerced away from xorshift fixed point", a0 != b0)
+
+    -- Test 6: chance(1.0) always true, chance(0.0) always false
+    var rc = Random(55)
+    var always = true
+    var never = false
+    i = 1
+    WHILE i <= 20 DO
+        if not rc:chance(1.0) then always = false end
+        if rc:chance(0.0) then never = true end
+        i += 1
+    END
+    rnd_check("chance(1.0)/chance(0.0) are deterministic", always and not never)
+
+    -- Test 7: shuffle preserves the same elements (just reorders them)
+    var arr = Array(1, 2, 3, 4, 5)
+    var rs = Random(321)
+    rs:shuffle(arr)
+    var sum = 0
+    i = 1
+    WHILE i <= arr:len() DO
+        sum = sum + arr:get(i)
+        i += 1
+    END
+    rnd_check("shuffle preserves element sum", sum == 15)
+
+    -- Test 8: choice() only ever returns an element that was in the array
+    var pool = Array(10, 20, 30)
+    var rch = Random(88)
+    var validPick = true
+    i = 1
+    WHILE i <= 30 DO
+        var picked = rch:choice(pool)
+        if picked != 10 and picked != 20 and picked != 30 then validPick = false end
+        i += 1
+    END
+    rnd_check("choice() only returns pool members", validPick)
+
+    -- Test 9: weightedChoice with one dominant weight strongly favors it
+    var items = Array("rare", "common")
+    var weights = Array(1, 999)
+    var rw = Random(17)
+    var commonCount = 0
+    i = 1
+    WHILE i <= 50 DO
+        var pick = rw:weightedChoice(items, weights)
+        if pick == "common" then commonCount = commonCount + 1 end
+        i += 1
+    END
+    rnd_check("weightedChoice favors the dominant weight", commonCount >= 40)
+
+    -- Test 10: insideUnitCircle() points have magnitude <= 1
+    var rp = Random(44)
+    var allInside = true
+    i = 1
+    WHILE i <= 50 DO
+        var pt = rp:insideUnitCircle()
+        var mag = sqrt(pt.x * pt.x + pt.y * pt.y)
+        if mag > 1.0001 then allInside = false end
+        i += 1
+    END
+    rnd_check("insideUnitCircle points stay within the unit circle", allInside)
+
+    -- Test 11: onUnitCircle() points have magnitude ~= 1
+    var ro = Random(202)
+    var onEdge = true
+    i = 1
+    WHILE i <= 50 DO
+        var pt = ro:onUnitCircle()
+        var mag = sqrt(pt.x * pt.x + pt.y * pt.y)
+        if abs(mag - 1.0) > 0.01 then onEdge = false end
+        i += 1
+    END
+    rnd_check("onUnitCircle points sit on the unit circle", onEdge)
+
+    -- Test 12: noise1D is deterministic for the same seed and position
+    var n1a = NoiseGen(9)
+    var n1b = NoiseGen(9)
+    rnd_check("noise1D is deterministic per seed",
+        n1a:noise1D(3.25) == n1b:noise1D(3.25))
+
+    -- Test 13: noise1D output stays within a sane [0, 1] band
+    var n1 = NoiseGen(5)
+    var noiseInRange = true
+    var x = 0.0
+    WHILE x <= 10.0 DO
+        var v = n1:noise1D(x)
+        if v < -0.001 or v > 1.001 then noiseInRange = false end
+        x += 0.37
+    END
+    rnd_check("noise1D stays within [0, 1]", noiseInRange)
+
+    -- Test 14: noise2D is continuous-ish -- adjacent samples don't
+    -- jump wildly (smoothed, not random-per-cell)
+    var n2 = NoiseGen(12)
+    var v_a = n2:noise2D(5.0, 5.0)
+    var v_b = n2:noise2D(5.01, 5.0)
+    rnd_check("noise2D changes smoothly over a tiny step",
+        abs(v_a - v_b) < 0.1)
+
+    -- Test 15: fractal2D stays roughly within [0, 1] too
+    var nf = NoiseGen(3)
+    var fractalInRange = true
+    var fx = 0.0
+    WHILE fx <= 5.0 DO
+        var v = nf:fractal2D(fx, fx * 0.5, 4, 0.5)
+        if v < -0.01 or v > 1.01 then fractalInRange = false end
+        fx += 0.7
+    END
+    rnd_check("fractal2D stays within a sane band", fractalInRange)
+
+    -- Test 16: reseed() resets the stream to a fresh deterministic run
+    var rr = Random(1)
+    rr:nextFloat()
+    rr:nextFloat()
+    rr:seed(1)
+    var rr2 = Random(1)
+    rnd_check("seed() resets the stream identically to a fresh instance",
+        rr:nextFloat() == rr2:nextFloat())
+
+    PRINT "=== All math/random.lpp tests passed ==="
+end
+
+if __MAIN__ then rnd_run_tests() end

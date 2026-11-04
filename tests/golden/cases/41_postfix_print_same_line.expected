@@ -1,0 +1,9 @@
+<case>:8:2: warning: unhandled statement kind 'STRING' -- expression discarded, no code generated for it
+a
+hi
+b
+hi
+c
+3
+d
+e

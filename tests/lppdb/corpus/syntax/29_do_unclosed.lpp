@@ -1,0 +1,3 @@
+-- expect: LPP1001 line=2-4 kind=unclosed
+do
+  PRINT(1)

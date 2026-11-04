@@ -1,0 +1,6 @@
+var c = true
+PRINT c ? false : 5
+var c2 = false
+PRINT c2 ? false : 5
+PRINT c ? 10 : 20
+PRINT (IF c THEN false ELSE 99 END)

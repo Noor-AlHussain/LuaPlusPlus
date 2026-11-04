@@ -1,0 +1,676 @@
+-- audio/dsp.lpp
+-- Lua++ Audio DSP Library — envelopes, oscillators, filters, delay, dynamics
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random,pow,
+--   atan,log,exp,tan (NOT asin,acos,fmod)
+--
+-- Self-contained by design (no cross-file `require`), matching this
+-- stdlib's existing convention of every file being independently
+-- runnable/testable on its own. This complements `audio/sfx.lpp`
+-- (playback/mixing) and `audio/spatial.lpp` (3D positioning) with the
+-- signal-processing building blocks neither covers: amplitude
+-- envelopes, waveform generation, filtering, delay/echo, and dynamics
+-- (compression). Everything here operates on plain numbers (samples
+-- in the conventional -1..1 range) or Arrays of them, so it plugs
+-- into whatever actual audio output a game's engine layer provides.
+--
+-- Classes:
+--   ADSREnvelope    -- attack/decay/sustain/release amplitude envelope
+--   LFO             -- low-frequency oscillator, for modulating other parameters
+--   Oscillator      -- audio-rate waveform generator, incl. whole-buffer rendering
+--   OnePoleFilter   -- single-pole low-pass / high-pass filter
+--   DelayLine       -- echo/delay effect with feedback
+--   SimpleCompressor -- threshold/ratio dynamic range compression
+--   EnvelopeFollower -- tracks an input signal's amplitude (rectify + smooth)
+
+var DSP_PI  = 3.14159265358979
+var DSP_TAU = 6.28318530717959
+
+-- Shared waveform generator: given a waveform name and a phase in
+-- [0,1) (wrapped automatically if it isn't already), returns a value
+-- in [-1, 1]. Used by both LFO (control-rate) and Oscillator
+-- (audio-rate) so the actual waveform math lives in exactly one
+-- place.
+func dsp_waveform(waveform, phase01)
+    var p = phase01 - floor(phase01)
+    if waveform == "sine" then
+        return sin(p * DSP_TAU)
+    elseif waveform == "square" then
+        if p < 0.5 then return 1.0 end
+        return -1.0
+    elseif waveform == "triangle" then
+        return 2.0 * abs(2.0 * (p - floor(p + 0.5))) - 1.0
+    elseif waveform == "saw" then
+        return 2.0 * p - 1.0
+    end
+    return 0.0
+end
+
+-- ============================================================
+-- ADSREnvelope
+-- ============================================================
+-- var state: "idle" | "attack" | "decay" | "sustain" | "release"
+
+Class ADSREnvelope
+    var attackTime = 0.05
+    var decayTime = 0.1
+    var sustainLevel = 0.7
+    var releaseTime = 0.2
+    var state = "idle"
+    var elapsed = 0.0
+    var currentValue = 0.0
+    var releaseStartValue = 0.0
+
+    constructor(attackTime, decayTime, sustainLevel, releaseTime)
+        self.attackTime = attackTime ?? 0.05
+        self.decayTime = decayTime ?? 0.1
+        self.sustainLevel = sustainLevel ?? 0.7
+        self.releaseTime = releaseTime ?? 0.2
+        self.state = "idle"
+        self.elapsed = 0.0
+        self.currentValue = 0.0
+    end
+
+    -- Starts (or restarts) the envelope from the attack phase,
+    -- regardless of whatever state it was previously in.
+    func trigger()
+        self.state = "attack"
+        self.elapsed = 0.0
+    end
+
+    -- Begins the release phase from WHATEVER the current value is
+    -- (not necessarily sustainLevel -- releasing early, during attack
+    -- or decay, ramps down from wherever the envelope actually was,
+    -- which is what a real synth envelope does). A no-op if already
+    -- idle or already releasing.
+    func release()
+        if self.state == "idle" or self.state == "release" then return end
+        self.releaseStartValue = self.currentValue
+        self.state = "release"
+        self.elapsed = 0.0
+    end
+
+    func update(dt)
+        self.elapsed = self.elapsed + dt
+
+        if self.state == "attack" then
+            if self.attackTime <= 0.0 then
+                self.currentValue = 1.0
+                self.state = "decay"
+                self.elapsed = 0.0
+            else
+                var t = self.elapsed / self.attackTime
+                if t >= 1.0 then
+                    self.currentValue = 1.0
+                    self.state = "decay"
+                    self.elapsed = 0.0
+                else
+                    self.currentValue = t
+                end
+            end
+        elseif self.state == "decay" then
+            if self.decayTime <= 0.0 then
+                self.currentValue = self.sustainLevel
+                self.state = "sustain"
+                self.elapsed = 0.0
+            else
+                var t = self.elapsed / self.decayTime
+                if t >= 1.0 then
+                    self.currentValue = self.sustainLevel
+                    self.state = "sustain"
+                    self.elapsed = 0.0
+                else
+                    self.currentValue = 1.0 + (self.sustainLevel - 1.0) * t
+                end
+            end
+        elseif self.state == "sustain" then
+            self.currentValue = self.sustainLevel
+        elseif self.state == "release" then
+            if self.releaseTime <= 0.0 then
+                self.currentValue = 0.0
+                self.state = "idle"
+                self.elapsed = 0.0
+            else
+                var t = self.elapsed / self.releaseTime
+                if t >= 1.0 then
+                    self.currentValue = 0.0
+                    self.state = "idle"
+                    self.elapsed = 0.0
+                else
+                    self.currentValue = self.releaseStartValue * (1.0 - t)
+                end
+            end
+        else
+            self.currentValue = 0.0
+        end
+
+        return self.currentValue
+    end
+
+    func getValue()
+        return self.currentValue
+    end
+
+    func isActive()
+        return self.state != "idle"
+    end
+end
+
+-- ============================================================
+-- LFO -- low-frequency oscillator (control-rate modulation source)
+-- ============================================================
+
+Class LFO
+    var waveform = "sine"
+    var frequency = 1.0     -- Hz
+    var phase = 0.0           -- 0..1
+    var amplitude = 1.0
+    var offset = 0.0
+
+    constructor(waveform, frequency, amplitude, offset)
+        self.waveform = waveform or "sine"
+        self.frequency = frequency ?? 1.0
+        self.phase = 0.0
+        self.amplitude = amplitude ?? 1.0
+        self.offset = offset ?? 0.0
+    end
+
+    func update(dt)
+        self.phase = self.phase + self.frequency * dt
+        self.phase = self.phase - floor(self.phase)
+    end
+
+    func getValue()
+        return dsp_waveform(self.waveform, self.phase) * self.amplitude + self.offset
+    end
+
+    func reset()
+        self.phase = 0.0
+    end
+
+    func setFrequency(hz)
+        self.frequency = hz
+    end
+end
+
+-- ============================================================
+-- OSCILLATOR -- audio-rate waveform generator
+-- ============================================================
+
+Class Oscillator
+    var waveform = "sine"
+    var frequency = 440.0    -- Hz
+    var phase = 0.0            -- 0..1
+
+    constructor(waveform, frequency)
+        self.waveform = waveform or "sine"
+        self.frequency = frequency ?? 440.0
+        self.phase = 0.0
+    end
+
+    -- Stateless sample: the waveform's value at absolute time `t`
+    -- seconds, without touching (or depending on) self.phase. Useful
+    -- for rendering offline/deterministically without needing to
+    -- step through every prior sample first.
+    func sampleAt(t)
+        var p = t * self.frequency
+        return dsp_waveform(self.waveform, p)
+    end
+
+    -- Stateful, continuous generation: advances phase by one
+    -- sample's worth of time and returns the new value -- for
+    -- real-time streaming use.
+    func nextSample(sampleRate)
+        var value = dsp_waveform(self.waveform, self.phase)
+        self.phase = self.phase + self.frequency / sampleRate
+        self.phase = self.phase - floor(self.phase)
+        return value
+    end
+
+    func reset()
+        self.phase = 0.0
+    end
+
+    -- Renders `sampleCount` samples at `sampleRate` into a fresh
+    -- Array(), starting from phase 0 (does not consume/affect
+    -- self.phase -- equivalent to sampleAt() at each sample's time,
+    -- just batched for convenience).
+    func renderBuffer(sampleCount, sampleRate)
+        var result = Array()
+        var i = 0
+        WHILE i < sampleCount DO
+            var t = i / sampleRate
+            result:push(self:sampleAt(t))
+            i += 1
+        END
+        return result
+    end
+end
+
+-- ============================================================
+-- ONEPOLEFILTER -- single-pole low-pass / high-pass
+-- ============================================================
+
+Class OnePoleFilter
+    var cutoffHz = 1000.0
+    var sampleRate = 44100.0
+    var alpha = 0.0
+    var lpState = 0.0
+    var hpState = 0.0
+    var hpLastInput = 0.0
+
+    constructor(cutoffHz, sampleRate)
+        self.cutoffHz = cutoffHz ?? 1000.0
+        self.sampleRate = sampleRate ?? 44100.0
+        var dt = 1.0 / self.sampleRate
+        var rc = 1.0 / (DSP_TAU * self.cutoffHz)
+        self.alpha = dt / (rc + dt)
+        self.lpState = 0.0
+        self.hpState = 0.0
+        self.hpLastInput = 0.0
+    end
+
+    -- Exponential-moving-average low-pass: smooths out fast changes,
+    -- passing slow ones through close to unchanged.
+    func processLowPass(sample)
+        self.lpState = self.lpState + self.alpha * (sample - self.lpState)
+        return self.lpState
+    end
+
+    -- Complementary one-pole high-pass: passes fast changes through,
+    -- attenuates slow ones (a DC-blocking filter is the classic use
+    -- case). Maintains its own independent state from
+    -- processLowPass(), so calling both on the same filter instance
+    -- doesn't cross-contaminate either one.
+    func processHighPass(sample)
+        self.hpState = self.alpha * (self.hpState + sample - self.hpLastInput)
+        self.hpLastInput = sample
+        return self.hpState
+    end
+
+    func reset()
+        self.lpState = 0.0
+        self.hpState = 0.0
+        self.hpLastInput = 0.0
+    end
+end
+
+-- ============================================================
+-- DELAYLINE -- echo effect with feedback
+-- ============================================================
+
+Class DelayLine
+    var buffer = nil
+    var bufferSize = 1
+    var writeIndex = 1
+    var delaySamples = 1
+    var feedback = 0.4
+    var mix = 0.35
+
+    -- `delaySamples`: how many samples back to read the echo from.
+    -- `bufferSize` (optional): must be >= delaySamples; defaults to
+    -- delaySamples itself if not given (the minimum needed).
+    constructor(delaySamples, feedback, mix, bufferSize)
+        self.delaySamples = max(1, delaySamples ?? 1)
+        self.feedback = feedback ?? 0.4
+        self.mix = mix ?? 0.35
+        self.bufferSize = max(self.delaySamples, bufferSize ?? self.delaySamples)
+        self.buffer = Array()
+        var i = 1
+        WHILE i <= self.bufferSize DO
+            self.buffer:push(0.0)
+            i += 1
+        END
+        self.writeIndex = 1
+    end
+
+    -- Feeds one input sample through the delay line and returns the
+    -- dry/wet-mixed output. Internally: reads the sample from
+    -- `delaySamples` steps ago, blends it with the dry input by
+    -- `mix`, and writes (input + delayed*feedback) into the buffer at
+    -- the current write position for future reads to pick up (this
+    -- is what makes repeated echoes decay over time rather than
+    -- looping forever, as long as feedback < 1.0).
+    func process(inputSample)
+        var readIndex = self.writeIndex - self.delaySamples
+        WHILE readIndex < 1 DO
+            readIndex = readIndex + self.bufferSize
+        END
+        WHILE readIndex > self.bufferSize DO
+            readIndex = readIndex - self.bufferSize
+        END
+
+        var delayed = self.buffer:get(readIndex)
+        var outputSample = inputSample * (1.0 - self.mix) + delayed * self.mix
+
+        self.buffer:set(self.writeIndex, inputSample + delayed * self.feedback)
+
+        self.writeIndex = self.writeIndex + 1
+        if self.writeIndex > self.bufferSize then
+            self.writeIndex = 1
+        end
+
+        return outputSample
+    end
+
+    func clear()
+        var i = 1
+        WHILE i <= self.bufferSize DO
+            self.buffer:set(i, 0.0)
+            i += 1
+        END
+    end
+end
+
+-- ============================================================
+-- SIMPLECOMPRESSOR -- threshold/ratio dynamic range compression
+-- ============================================================
+-- Operates directly in the linear amplitude domain (0..1), not dB --
+-- simpler to reason about and test, at the cost of not matching a
+-- real compressor's dB-domain knee behavior exactly.
+
+Class SimpleCompressor
+    var thresholdLinear = 0.5
+    var ratio = 4.0
+    var makeupGain = 1.0
+
+    constructor(thresholdLinear, ratio, makeupGain)
+        self.thresholdLinear = thresholdLinear ?? 0.5
+        self.ratio = ratio ?? 4.0
+        self.makeupGain = makeupGain ?? 1.0
+    end
+
+    -- Below the threshold, passes the sample through unchanged
+    -- (aside from makeupGain). Above it, compresses however much the
+    -- sample exceeds the threshold by `ratio` (e.g. ratio=4 means an
+    -- input that's 0.4 above threshold only contributes 0.1 above
+    -- threshold to the output), preserving the sample's sign.
+    func process(inputSample)
+        var mag = abs(inputSample)
+        if mag <= self.thresholdLinear then
+            return inputSample * self.makeupGain
+        end
+
+        var overshoot = mag - self.thresholdLinear
+        var compressedOvershoot = overshoot / self.ratio
+        var compressedMag = self.thresholdLinear + compressedOvershoot
+
+        var sign = 1.0
+        if inputSample < 0.0 then sign = -1.0 end
+
+        return sign * compressedMag * self.makeupGain
+    end
+
+    -- How many dB(-ish, in linear-amplitude-ratio terms) of gain
+    -- reduction :process() is currently applying to a sample of this
+    -- magnitude -- 1.0 means no reduction at all.
+    func gainReductionFor(inputMag)
+        if inputMag <= self.thresholdLinear or inputMag <= 0.0 then return 1.0 end
+        var overshoot = inputMag - self.thresholdLinear
+        var compressedMag = self.thresholdLinear + overshoot / self.ratio
+        return compressedMag / inputMag
+    end
+end
+
+-- ============================================================
+-- ENVELOPEFOLLOWER -- tracks an input signal's amplitude
+-- ============================================================
+
+Class EnvelopeFollower
+    var attackAlpha = 0.5
+    var releaseAlpha = 0.05
+    var envelope = 0.0
+
+    -- Higher alpha values respond faster; attackAlpha is normally
+    -- set higher than releaseAlpha so the follower jumps up quickly
+    -- when a signal gets louder but eases back down more gradually
+    -- when it gets quieter (standard envelope-follower behavior,
+    -- useful for sidechain compression, audio-reactive visuals, etc).
+    constructor(attackAlpha, releaseAlpha)
+        self.attackAlpha = attackAlpha ?? 0.5
+        self.releaseAlpha = releaseAlpha ?? 0.05
+        self.envelope = 0.0
+    end
+
+    func process(inputSample)
+        var rectified = abs(inputSample)
+        if rectified > self.envelope then
+            self.envelope = self.envelope + self.attackAlpha * (rectified - self.envelope)
+        else
+            self.envelope = self.envelope + self.releaseAlpha * (rectified - self.envelope)
+        end
+        return self.envelope
+    end
+
+    func reset()
+        self.envelope = 0.0
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func dsp_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func dsp_approx(a, b, tol)
+    var t = tol ?? 0.02
+    return abs(a - b) < t
+end
+
+func dsp_run_tests()
+    PRINT "=== audio/dsp.lpp self-tests ==="
+
+    -- Test 1: dsp_waveform sine at known phases
+    dsp_check("sine waveform at phase 0 is 0", dsp_approx(dsp_waveform("sine", 0.0), 0.0))
+    dsp_check("sine waveform at phase 0.25 is 1", dsp_approx(dsp_waveform("sine", 0.25), 1.0))
+
+    -- Test 2: dsp_waveform square is a hard two-level switch
+    dsp_check("square waveform is 1 for the first half of its period",
+        dsp_waveform("square", 0.1) == 1.0)
+    dsp_check("square waveform is -1 for the second half of its period",
+        dsp_waveform("square", 0.6) == -1.0)
+
+    -- Test 3: dsp_waveform triangle known extremes
+    dsp_check("triangle waveform is at its minimum at phase 0",
+        dsp_approx(dsp_waveform("triangle", 0.0), -1.0))
+    dsp_check("triangle waveform is at its maximum at phase 0.5",
+        dsp_approx(dsp_waveform("triangle", 0.5), 1.0))
+
+    -- Test 4: dsp_waveform saw ramps linearly from -1 toward 1
+    dsp_check("saw waveform starts at -1", dsp_approx(dsp_waveform("saw", 0.0), -1.0))
+    dsp_check("saw waveform is near its peak just before wrapping",
+        dsp_waveform("saw", 0.999) > 0.9)
+
+    -- Test 5: ADSREnvelope starts idle at 0
+    var env = ADSREnvelope(0.1, 0.1, 0.6, 0.2)
+    dsp_check("a fresh envelope starts idle with value 0", env:getValue() == 0.0 and not env:isActive())
+
+    -- Test 6: trigger() begins the attack phase, value rises toward 1
+    env:trigger()
+    env:update(0.05)  -- halfway through a 0.1s attack
+    dsp_check("mid-attack, the envelope value is partway to 1",
+        env:getValue() > 0.0 and env:getValue() < 1.0)
+    env:update(0.05)  -- finishes attack, enters decay
+    dsp_check("attack phase reaches 1.0 and transitions to decay",
+        env.state == "decay")
+
+    -- Test 7: decay ramps down toward sustainLevel, then holds there
+    env:update(0.1)  -- finishes the 0.1s decay
+    dsp_check("after decay completes, the envelope holds at sustainLevel",
+        env.state == "sustain" and dsp_approx(env:getValue(), 0.6))
+    env:update(1.0)  -- sustain should hold indefinitely
+    dsp_check("sustain holds its level regardless of how much time passes",
+        dsp_approx(env:getValue(), 0.6))
+
+    -- Test 8: release() ramps down to 0 and returns to idle
+    env:release()
+    env:update(0.2)  -- finishes the 0.2s release
+    dsp_check("after release completes, the envelope returns to idle at 0",
+        env.state == "idle" and env:getValue() == 0.0)
+
+    -- Test 9: releasing early (mid-attack) ramps down from the CURRENT value, not sustainLevel
+    var env2 = ADSREnvelope(1.0, 0.5, 0.6, 0.5)
+    env2:trigger()
+    env2:update(0.25)  -- quarter of the way through a 1.0s attack -> value ~0.25
+    var valueAtRelease = env2:getValue()
+    env2:release()
+    dsp_check("releasing early captures the envelope's actual current value",
+        dsp_approx(env2.releaseStartValue, valueAtRelease))
+
+    -- Test 10: LFO sine oscillates between -1 and 1 over one period
+    var lfo = LFO("sine", 1.0, 1.0, 0.0)  -- 1 Hz
+    lfo:update(0.25)  -- a quarter period in
+    dsp_check("LFO sine reaches its peak a quarter of the way through its period",
+        dsp_approx(lfo:getValue(), 1.0))
+
+    -- Test 11: LFO amplitude and offset scale/shift the output correctly
+    var lfo2 = LFO("square", 1.0, 0.5, 0.2)  -- amplitude 0.5, offset 0.2
+    lfo2:update(0.1)  -- still in the first half (square = 1)
+    dsp_check("LFO amplitude and offset combine correctly",
+        dsp_approx(lfo2:getValue(), 0.7))  -- 1*0.5 + 0.2
+
+    -- Test 12: LFO reset() returns phase to 0
+    lfo:reset()
+    dsp_check("LFO reset returns to phase 0 (sine value 0)",
+        dsp_approx(lfo:getValue(), 0.0))
+
+    -- Test 13: Oscillator sampleAt is stateless and deterministic
+    var osc = Oscillator("sine", 440.0)
+    var sampleA = osc:sampleAt(0.001)
+    var sampleB = osc:sampleAt(0.001)
+    dsp_check("Oscillator sampleAt is deterministic for the same time",
+        sampleA == sampleB)
+
+    -- Test 14: Oscillator nextSample advances phase and wraps correctly
+    var osc2 = Oscillator("saw", 100.0)
+    var s1 = osc2:nextSample(1000.0)  -- phase advances by 100/1000 = 0.1 each call
+    var s2 = osc2:nextSample(1000.0)
+    dsp_check("Oscillator nextSample produces increasing values on a rising saw",
+        s2 > s1)
+
+    -- Test 15: Oscillator renderBuffer produces the requested sample count
+    var buf = osc:renderBuffer(64, 44100.0)
+    dsp_check("renderBuffer produces exactly the requested number of samples",
+        buf:len() == 64)
+
+    -- Test 16: OnePoleFilter low-pass smooths a step input gradually (doesn't jump immediately)
+    var lp = OnePoleFilter(500.0, 44100.0)
+    var lpOut1 = lp:processLowPass(1.0)
+    dsp_check("a low-pass filter's first output after a step doesn't jump straight to the input",
+        lpOut1 > 0.0 and lpOut1 < 1.0)
+
+    -- Test 17: OnePoleFilter low-pass converges toward a sustained input over many samples
+    var lp2 = OnePoleFilter(2000.0, 44100.0)
+    var i = 1
+    WHILE i <= 500 DO
+        lp2:processLowPass(1.0)
+        i += 1
+    END
+    dsp_check("a low-pass filter converges close to a sustained input after enough samples",
+        dsp_approx(lp2.lpState, 1.0, 0.05))
+
+    -- Test 18: OnePoleFilter high-pass suppresses a constant (DC) signal toward 0
+    var hp = OnePoleFilter(500.0, 44100.0)
+    var j = 1
+    var lastHp = 0.0
+    WHILE j <= 500 DO
+        lastHp = hp:processHighPass(1.0)  -- constant DC input
+        j += 1
+    END
+    dsp_check("a high-pass filter suppresses a sustained constant (DC) signal toward 0",
+        abs(lastHp) < 0.05)
+
+    -- Test 19: OnePoleFilter reset clears internal state
+    lp2:reset()
+    dsp_check("filter reset clears the low-pass state back to 0", lp2.lpState == 0.0)
+
+    -- Test 20: DelayLine produces silence before the delay time has elapsed
+    var delay = DelayLine(10, 0.5, 0.5, 10)
+    var earlyOutput = delay:process(1.0)
+    dsp_check("a delay line's very first output has no echo contribution yet",
+        dsp_approx(earlyOutput, 0.5))  -- 1.0*(1-0.5) + 0*0.5 = 0.5 (dry portion only)
+
+    -- Test 21: DelayLine's echo appears exactly `delaySamples` steps later
+    var delay2 = DelayLine(4, 0.5, 0.5, 4)
+    delay2:process(1.0)  -- sample 1: impulse in
+    delay2:process(0.0)  -- sample 2
+    delay2:process(0.0)  -- sample 3
+    delay2:process(0.0)  -- sample 4
+    var echoOutput = delay2:process(0.0)  -- sample 5: should now hear the delayed impulse
+    dsp_check("a delay line's echo appears after exactly delaySamples steps",
+        echoOutput > 0.0)
+
+    -- Test 22: DelayLine clear() silences the buffer
+    delay2:clear()
+    var afterClear = delay2:process(0.0)
+    dsp_check("clearing a delay line removes any pending echo", afterClear == 0.0)
+
+    -- Test 23: SimpleCompressor passes signals below threshold through unchanged
+    var comp = SimpleCompressor(0.5, 4.0, 1.0)
+    dsp_check("compressor passes a below-threshold signal through unchanged",
+        comp:process(0.3) == 0.3)
+
+    -- Test 24: SimpleCompressor reduces signals above threshold
+    var compressedLoud = comp:process(1.0)
+    dsp_check("compressor reduces the magnitude of an above-threshold signal",
+        compressedLoud < 1.0)
+    dsp_check("compressor compresses by approximately the configured ratio",
+        dsp_approx(compressedLoud, 0.625, 0.01))  -- 0.5 + (1.0-0.5)/4 = 0.625
+
+    -- Test 25: SimpleCompressor preserves the sign of negative signals
+    var compressedNeg = comp:process(-1.0)
+    dsp_check("compressor preserves the sign of a compressed negative signal",
+        compressedNeg < 0.0 and dsp_approx(abs(compressedNeg), 0.625, 0.01))
+
+    -- Test 26: SimpleCompressor gainReductionFor reports 1.0 (no reduction) below threshold
+    dsp_check("gainReductionFor reports no reduction below the threshold",
+        comp:gainReductionFor(0.3) == 1.0)
+    dsp_check("gainReductionFor reports actual reduction above the threshold",
+        comp:gainReductionFor(1.0) < 1.0)
+
+    -- Test 27: EnvelopeFollower rises toward a sudden loud input
+    var follower = EnvelopeFollower(0.5, 0.05)
+    var f1 = follower:process(1.0)
+    dsp_check("envelope follower rises when hit with a sudden loud input",
+        f1 > 0.0)
+
+    -- Test 28: EnvelopeFollower's attack is faster than its release
+    var followerA = EnvelopeFollower(0.9, 0.05)
+    followerA:process(1.0)  -- one attack step from 0 toward 1
+    var afterAttackStep = followerA.envelope
+    followerA:process(0.0)  -- one release step from afterAttackStep toward 0
+    var afterReleaseStep = followerA.envelope
+    var attackDelta = afterAttackStep - 0.0
+    var releaseDelta = afterAttackStep - afterReleaseStep
+    dsp_check("envelope follower's attack step moves further than its release step (fast attack, slow release)",
+        attackDelta > releaseDelta)
+
+    -- Test 29: EnvelopeFollower converges toward a sustained input's magnitude
+    var followerC = EnvelopeFollower(0.3, 0.3)
+    var k = 1
+    WHILE k <= 100 DO
+        followerC:process(0.7)
+        k += 1
+    END
+    dsp_check("envelope follower converges toward a sustained input's magnitude",
+        dsp_approx(followerC.envelope, 0.7, 0.02))
+
+    -- Test 30: EnvelopeFollower reset clears its state
+    followerC:reset()
+    dsp_check("envelope follower reset clears its tracked envelope to 0",
+        followerC.envelope == 0.0)
+
+    PRINT "=== All audio/dsp.lpp tests passed ==="
+end
+
+if __MAIN__ then dsp_run_tests() end

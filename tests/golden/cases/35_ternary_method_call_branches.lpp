@@ -1,0 +1,10 @@
+Class Box
+    func init(v) self.v = v end
+    func get() return self.v end
+    func twice() return self.v * 2 end
+end
+var bx = new Box(7)
+var hot = true
+var cold = false
+PRINT hot ? bx:get() : bx:twice()
+PRINT cold ? bx:get() : bx:twice()

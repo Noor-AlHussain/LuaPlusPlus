@@ -1,0 +1,527 @@
+-- utils/save.lpp
+-- Lua++ Save-Game System — versioned slots, migrations, tamper checks
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random,pow,
+--   atan,log,exp,tan (NOT asin,acos,fmod)
+-- * Available strings: strlen,strsub,strupper,strlower,strfind,
+--   strformat, plus raw tostring/tonumber
+--
+-- Storage-backend agnostic by design: this file only turns a
+-- SaveData object into a plain string (:serialize()) and back
+-- (SaveData.deserialize(str)) -- writing that string to disk, a
+-- browser localStorage-alike, or across a network socket is left to
+-- the caller (see utils/file.lpp for on-disk persistence). Kept
+-- self-contained (no cross-file `require`) to match this stdlib's
+-- convention of every file being independently runnable/testable.
+--
+-- Encoding: a simple length-prefixed record format, NOT JSON --
+-- deliberately avoids needing to escape special characters inside
+-- string values (quotes, colons, newlines all pass through safely
+-- untouched, since every field is addressed by an explicit byte
+-- length rather than a delimiter). Every record is
+-- "<keyLen>:<key><type-char><valLen>:<val>", back-to-back with no
+-- separators needed between records since lengths are self-describing.
+--
+-- Classes:
+--   SaveData    -- a single typed key/value bag + serialize/deserialize
+--   SaveManager -- multiple named slots, versioning, migrations
+
+-- ============================================================
+-- CHECKSUM -- tamper / corruption detection
+-- ============================================================
+
+-- Simple additive-rotating checksum (not cryptographic -- this is
+-- meant to catch accidental corruption/truncation and casual save
+-- editing, not to be secure against a determined attacker). Returns
+-- a non-negative integer.
+func sv_checksum(s)
+    var h = 5381.0
+    var n = strlen(s)
+    var i = 1
+    WHILE i <= n DO
+        var c = strbyte_(s, i)
+        h = (h * 33.0 + c) - floor((h * 33.0 + c) / 4294967296.0) * 4294967296.0
+        i += 1
+    END
+    return floor(h)
+end
+
+-- strbyte isn't in the documented builtin list, so this file defines
+-- its own small helper on top of the guaranteed string surface
+-- (strsub) rather than assuming string.byte is exposed. It's slower
+-- than a real byte-lookup would be, but checksumming only runs once
+-- per save/load, not per frame.
+var SV_BYTE_TABLE = nil
+
+func sv_buildByteTable()
+    if SV_BYTE_TABLE != nil then return end
+    SV_BYTE_TABLE = {}
+    var chars = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    var i = 1
+    var n = strlen(chars)
+    WHILE i <= n DO
+        var ch = strsub(chars, i, i)
+        SV_BYTE_TABLE[ch] = i + 31
+        i += 1
+    END
+end
+
+func strbyte_(s, i)
+    sv_buildByteTable()
+    var ch = strsub(s, i, i)
+    var v = SV_BYTE_TABLE[ch]
+    if v == nil then return 63 end -- unmapped char (e.g. control/unicode) -- stable fallback
+    return v
+end
+
+-- ============================================================
+-- SAVEDATA -- a single typed key/value bag
+-- ============================================================
+
+Class SaveData
+    var fields = nil   -- {} table of key -> {t="i"/"f"/"s"/"b", v=value}
+    var version = 1
+
+    constructor(version)
+        self.fields = {}
+        self.version = version or 1
+    end
+
+    func setInt(key, value)    self.fields[key] = {t="i", v=floor(value)} end
+    func setFloat(key, value)  self.fields[key] = {t="f", v=value} end
+    func setString(key, value) self.fields[key] = {t="s", v=value or ""} end
+    func setBool(key, value)
+        var b = 0
+        if value then b = 1 end
+        self.fields[key] = {t="b", v=b}
+    end
+
+    func getInt(key, default_)
+        var f = self.fields[key]
+        if f == nil or f.t != "i" then return default_ or 0 end
+        return f.v
+    end
+
+    func getFloat(key, default_)
+        var f = self.fields[key]
+        if f == nil or (f.t != "f" and f.t != "i") then return default_ or 0.0 end
+        return f.v
+    end
+
+    func getString(key, default_)
+        var f = self.fields[key]
+        if f == nil or f.t != "s" then return default_ or "" end
+        return f.v
+    end
+
+    func getBool(key, default_)
+        var f = self.fields[key]
+        if f == nil or f.t != "b" then
+            if default_ == nil then return false end
+            return default_
+        end
+        return f.v == 1
+    end
+
+    func hasKey(key)
+        return self.fields[key] != nil
+    end
+
+    func removeKey(key)
+        self.fields[key] = nil
+    end
+
+    -- Returns an Array() of every key currently stored, in no
+    -- guaranteed order (backed by a hash table).
+    func keys()
+        var result = Array()
+        FOR k, v IN self.fields DO
+            result:push(k)
+        END
+        return result
+    end
+
+    func keyCount()
+        var n = 0
+        FOR k, v IN self.fields DO
+            n = n + 1
+        END
+        return n
+    end
+
+    -- Encodes this SaveData (version + all fields) to a single
+    -- string, WITHOUT a checksum -- see SaveManager for the
+    -- checksummed slot format used for actual persistence.
+    func serialize()
+        var out = "v" .. strlen(tostring(self.version)) .. ":" .. tostring(self.version)
+        FOR k, entry IN self.fields DO
+            var valStr = ""
+            if entry.t == "s" then
+                valStr = entry.v
+            else
+                valStr = tostring(entry.v)
+            end
+            out = out .. strlen(k) .. ":" .. k .. entry.t .. strlen(valStr) .. ":" .. valStr
+        END
+        return out
+    end
+
+    -- Parses a string produced by :serialize() back into a fresh
+    -- SaveData. Returns nil if the string is malformed (truncated,
+    -- corrupted length prefixes, etc) rather than raising, so callers
+    -- can fall back to "no save found" behavior.
+    static func deserialize(str)
+        if str == nil or strlen(str) < 3 then return nil end
+        if strsub(str, 1, 1) != "v" then return nil end
+
+        var pos = 2
+        var slen = strlen(str)
+
+        var colonPos = sv_findFrom(str, ":", pos)
+        if colonPos == nil then return nil end
+        var vLenStr = strsub(str, pos, colonPos - 1)
+        var vLen = tonumber(vLenStr)
+        if vLen == nil then return nil end
+        var versionStr = strsub(str, colonPos + 1, colonPos + vLen)
+        var version = tonumber(versionStr)
+        if version == nil then return nil end
+        pos = colonPos + vLen + 1
+
+        var data = SaveData(version)
+
+        WHILE pos <= slen DO
+            var kColon = sv_findFrom(str, ":", pos)
+            if kColon == nil then return nil end
+            var kLen = tonumber(strsub(str, pos, kColon - 1))
+            if kLen == nil then return nil end
+            var key = strsub(str, kColon + 1, kColon + kLen)
+            var typePos = kColon + kLen + 1
+            if typePos > slen then return nil end
+            var typeChar = strsub(str, typePos, typePos)
+
+            var vColon = sv_findFrom(str, ":", typePos + 1)
+            if vColon == nil then return nil end
+            var valLen = tonumber(strsub(str, typePos + 1, vColon - 1))
+            if valLen == nil then return nil end
+            var valStr = strsub(str, vColon + 1, vColon + valLen)
+
+            if typeChar == "i" then
+                data:setInt(key, tonumber(valStr) or 0)
+            elseif typeChar == "f" then
+                data:setFloat(key, tonumber(valStr) or 0.0)
+            elseif typeChar == "b" then
+                data:setBool(key, valStr == "1")
+            else
+                data:setString(key, valStr)
+            end
+
+            pos = vColon + valLen + 1
+        END
+
+        return data
+    end
+end
+
+-- Finds the first occurrence of a single-character needle in `s`
+-- starting the scan at `fromIdx` (1-based, inclusive). Returns nil if
+-- not found. A small linear scan rather than relying on `strfind`'s
+-- Lua-pattern semantics, since the length-prefixed values here can
+-- legitimately contain pattern-special characters.
+func sv_findFrom(s, needle, fromIdx)
+    var n = strlen(s)
+    var i = fromIdx
+    WHILE i <= n DO
+        if strsub(s, i, i) == needle then return i end
+        i += 1
+    END
+    return nil
+end
+
+-- ============================================================
+-- SAVEMANAGER -- multiple named slots + migrations
+-- ============================================================
+
+Class SaveManager
+    var slots = nil          -- {} slotId -> raw checksummed string
+    var migrations = nil     -- Array of {from=, to=, fn=}
+    var currentVersion = 1
+
+    constructor(currentVersion)
+        self.slots = {}
+        self.migrations = Array()
+        self.currentVersion = currentVersion or 1
+    end
+
+    -- Registers a migration step that upgrades a SaveData from
+    -- exactly version `fromVersion` to `toVersion` (must be
+    -- `fromVersion + 1` by convention, so chains apply one step at a
+    -- time and stay easy to reason about). `fn` receives the SaveData
+    -- and mutates it in place.
+    func registerMigration(fromVersion, toVersion, fn)
+        self.migrations:push({from = fromVersion, to = toVersion, fn = fn})
+    end
+
+    func _findMigration(fromVersion)
+        FOR i, m IN self.migrations DO
+            if m.from == fromVersion then return m end
+        END
+        return nil
+    end
+
+    -- Applies registered migrations one step at a time until
+    -- `data`'s version reaches self.currentVersion, or no further
+    -- migration is registered (whichever comes first). Returns the
+    -- (possibly migrated) SaveData.
+    func _applyMigrations(data)
+        var guard = 0
+        WHILE data.version < self.currentVersion and guard < 1000 DO
+            var m = self:_findMigration(data.version)
+            if m == nil then return data end
+            m.fn(data)
+            data.version = m.to
+            guard += 1
+        END
+        return data
+    end
+
+    -- Saves `data` into `slotId`, embedding a checksum so tampering
+    -- or truncation can be detected on load.
+    func save(slotId, data)
+        var body = data:serialize()
+        var sum = sv_checksum(body)
+        var packed = tostring(sum) .. "#" .. body
+        self.slots[slotId] = packed
+    end
+
+    -- Loads `slotId`, verifying its checksum and applying any
+    -- registered migrations to bring it up to self.currentVersion.
+    -- Returns nil if the slot doesn't exist OR its checksum doesn't
+    -- match (corrupted/tampered) OR the body fails to parse.
+    func load(slotId)
+        var packed = self.slots[slotId]
+        if packed == nil then return nil end
+
+        var hashPos = sv_findFrom(packed, "#", 1)
+        if hashPos == nil then return nil end
+
+        var storedSum = tonumber(strsub(packed, 1, hashPos - 1))
+        var body = strsub(packed, hashPos + 1, strlen(packed))
+        if storedSum == nil then return nil end
+        if sv_checksum(body) != storedSum then return nil end
+
+        var data = SaveData.deserialize(body)
+        if data == nil then return nil end
+
+        return self:_applyMigrations(data)
+    end
+
+    func exists(slotId)
+        return self.slots[slotId] != nil
+    end
+
+    func deleteSlot(slotId)
+        self.slots[slotId] = nil
+    end
+
+    -- Returns an Array() of every slot id currently populated, in no
+    -- guaranteed order.
+    func listSlots()
+        var result = Array()
+        FOR id, v IN self.slots DO
+            result:push(id)
+        END
+        return result
+    end
+
+    func slotCount()
+        var n = 0
+        FOR id, v IN self.slots DO
+            n = n + 1
+        END
+        return n
+    end
+
+    -- Exports a slot's raw checksummed string (e.g. to hand off to
+    -- utils/file.lpp for on-disk persistence, or to send over a
+    -- socket via networking/tcp.lpp).
+    func exportSlot(slotId)
+        return self.slots[slotId]
+    end
+
+    -- Imports a raw checksummed string (as produced by :exportSlot()
+    -- or a prior :save()) directly into a slot, without touching its
+    -- contents -- validity is only checked at :load() time.
+    func importSlot(slotId, rawStr)
+        self.slots[slotId] = rawStr
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func sv_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func sv_run_tests()
+    PRINT "=== utils/save.lpp self-tests ==="
+
+    -- Test 1: SaveData set/get roundtrip for every primitive type
+    var d1 = SaveData(1)
+    d1:setInt("level", 7)
+    d1:setFloat("hp", 42.5)
+    d1:setString("name", "Rex")
+    d1:setBool("hasKey_item", true)
+    sv_check("SaveData int/float/string/bool roundtrip",
+        d1:getInt("level") == 7 and
+        d1:getFloat("hp") == 42.5 and
+        d1:getString("name") == "Rex" and
+        d1:getBool("hasKey_item") == true)
+
+    -- Test 2: getters fall back to a default for a missing key
+    sv_check("missing key falls back to the given default",
+        d1:getInt("missing", 99) == 99)
+
+    -- Test 3: hasKey / removeKey
+    sv_check("hasKey true before removal", d1:hasKey("name"))
+    d1:removeKey("name")
+    sv_check("hasKey false after removal", not d1:hasKey("name"))
+
+    -- Test 4: serialize -> deserialize preserves every field exactly
+    var d2 = SaveData(3)
+    d2:setInt("gold", 1500)
+    d2:setFloat("posX", -12.75)
+    d2:setString("player", "A tricky : value, with \"quotes\"\nand a newline")
+    d2:setBool("alive", false)
+    var d2str = d2:serialize()
+    var d2back = SaveData.deserialize(d2str)
+    sv_check("serialize/deserialize preserves version",
+        d2back.version == 3)
+    sv_check("serialize/deserialize preserves an int field",
+        d2back:getInt("gold") == 1500)
+    sv_check("serialize/deserialize preserves a float field",
+        d2back:getFloat("posX") == -12.75)
+    sv_check("serialize/deserialize preserves special characters untouched",
+        d2back:getString("player") == "A tricky : value, with \"quotes\"\nand a newline")
+    sv_check("serialize/deserialize preserves a bool field",
+        d2back:getBool("alive") == false)
+
+    -- Test 5: deserialize of garbage input returns nil, not a crash
+    sv_check("deserialize rejects a malformed string",
+        SaveData.deserialize("not a valid save string") == nil)
+    sv_check("deserialize rejects an empty string",
+        SaveData.deserialize("") == nil)
+
+    -- Test 6: SaveManager save/load roundtrip
+    var mgr = SaveManager(1)
+    var save1 = SaveData(1)
+    save1:setInt("score", 3200)
+    save1:setString("chapter", "forest")
+    mgr:save("slot1", save1)
+    var loaded1 = mgr:load("slot1")
+    sv_check("SaveManager save/load roundtrip preserves data",
+        loaded1:getInt("score") == 3200 and loaded1:getString("chapter") == "forest")
+
+    -- Test 7: exists() / deleteSlot()
+    sv_check("exists() true for a saved slot", mgr:exists("slot1"))
+    sv_check("exists() false for a never-used slot", not mgr:exists("slot_nope"))
+    mgr:deleteSlot("slot1")
+    sv_check("exists() false after deleteSlot()", not mgr:exists("slot1"))
+
+    -- Test 8: multiple slots are independent
+    var mgr2 = SaveManager(1)
+    var sA = SaveData(1)
+    sA:setInt("v", 1)
+    var sB = SaveData(1)
+    sB:setInt("v", 2)
+    mgr2:save("a", sA)
+    mgr2:save("b", sB)
+    sv_check("independent slots don't clobber each other",
+        mgr2:load("a"):getInt("v") == 1 and mgr2:load("b"):getInt("v") == 2)
+
+    -- Test 9: slotCount() / listSlots()
+    sv_check("slotCount reflects the number of populated slots",
+        mgr2:slotCount() == 2)
+    var slotList = mgr2:listSlots()
+    sv_check("listSlots returns every populated slot id",
+        slotList:len() == 2)
+
+    -- Test 10: tampering with the exported raw string is detected on load
+    var mgr3 = SaveManager(1)
+    var sC = SaveData(1)
+    sC:setInt("coins", 500)
+    mgr3:save("tamperTest", sC)
+    var raw = mgr3:exportSlot("tamperTest")
+    -- Flip the raw string's last character to simulate corruption/
+    -- tampering, without depending on utils/string.lpp (this file is
+    -- self-contained and only relies on the builtin string surface).
+    var rawLen = strlen(raw)
+    var lastChar = strsub(raw, rawLen, rawLen)
+    var flipped = "9"
+    if lastChar == "9" then flipped = "0" end
+    var tampered = strsub(raw, 1, rawLen - 1) .. flipped
+    mgr3:importSlot("tamperedSlot", tampered)
+    sv_check("a tampered save fails checksum validation and load() returns nil",
+        mgr3:load("tamperedSlot") == nil)
+    sv_check("the untouched original slot still loads fine",
+        mgr3:load("tamperTest"):getInt("coins") == 500)
+
+    -- Test 11: version migration chain applies in order
+    var mgr4 = SaveManager(3)
+    mgr4:registerMigration(1, 2, func(data)
+        data:setString("greeting", "hello")
+    end)
+    mgr4:registerMigration(2, 3, func(data)
+        data:setInt("migratedTwice", 1)
+    end)
+    var oldSave = SaveData(1)
+    oldSave:setInt("coins", 10)
+    mgr4:save("legacy", oldSave)
+    var migrated = mgr4:load("legacy")
+    sv_check("migration chain reaches the manager's current version",
+        migrated.version == 3)
+    sv_check("first migration step ran",
+        migrated:getString("greeting") == "hello")
+    sv_check("second migration step ran",
+        migrated:getInt("migratedTwice") == 1)
+    sv_check("original data survives migration",
+        migrated:getInt("coins") == 10)
+
+    -- Test 12: a save already at the current version skips migration
+    var mgr5 = SaveManager(2)
+    mgr5:registerMigration(1, 2, func(data)
+        data:setString("shouldNotRun", "bad")
+    end)
+    var current = SaveData(2)
+    current:setInt("x", 1)
+    mgr5:save("current", current)
+    var loadedCurrent = mgr5:load("current")
+    sv_check("a save already at the current version is left untouched",
+        not loadedCurrent:hasKey("shouldNotRun"))
+
+    -- Test 13: checksum is stable and deterministic for identical input
+    sv_check("checksum is deterministic for identical input",
+        sv_checksum("hello world") == sv_checksum("hello world"))
+    sv_check("checksum differs for different input",
+        sv_checksum("hello world") != sv_checksum("hello worlD"))
+
+    -- Test 14: keys() / keyCount() reflect the current field set
+    var d3 = SaveData(1)
+    d3:setInt("a", 1)
+    d3:setInt("b", 2)
+    d3:setInt("c", 3)
+    sv_check("keyCount reflects the number of stored fields", d3:keyCount() == 3)
+    sv_check("keys() returns every stored key", d3:keys():len() == 3)
+
+    PRINT "=== All utils/save.lpp tests passed ==="
+end
+
+if __MAIN__ then sv_run_tests() end

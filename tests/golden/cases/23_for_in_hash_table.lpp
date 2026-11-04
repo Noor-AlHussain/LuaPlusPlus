@@ -1,0 +1,19 @@
+Class Registry
+  var items = nil
+  func init()
+    self.items = {}
+    self.items["alpha"] = 1
+    self.items["beta"] = 2
+    self.items["gamma"] = 3
+  end
+  func count()
+    var n = 0
+    FOR k, v IN self.items DO
+      n = n + 1
+    END
+    return n
+  end
+end
+
+var r = Registry()
+PRINT r:count()

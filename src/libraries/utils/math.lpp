@@ -1,0 +1,784 @@
+-- Lua++ Math Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 04 -- utils/math.lpp
+--
+-- Full math library for game development:
+--   Vec2, Vec3, Vec4, Mat4, Quaternion,
+--   Color, Rect, Range, Noise, Easing
+
+-- ============================================================
+-- VEC2 -- 2D Vector
+-- ============================================================
+
+Class Vec2
+    var x = 0
+    var y = 0
+
+    func init(nx, ny)
+        self.x = nx ?? 0
+        self.y = ny ?? 0
+    end
+
+    func set(nx, ny)
+        self.x = nx
+        self.y = ny
+        return self
+    end
+
+    func add(other)
+        var r = Vec2()
+        r.x = self.x + other.x
+        r.y = self.y + other.y
+        return r
+    end
+
+    func sub(other)
+        var r = Vec2()
+        r.x = self.x - other.x
+        r.y = self.y - other.y
+        return r
+    end
+
+    func scale(s)
+        var r = Vec2()
+        r.x = self.x * s
+        r.y = self.y * s
+        return r
+    end
+
+    func dot(other)
+        return self.x * other.x + self.y * other.y
+    end
+
+    func length()
+        return sqrt(self.x * self.x + self.y * self.y)
+    end
+
+    func lengthSq()
+        return self.x * self.x + self.y * self.y
+    end
+
+    func normalize()
+        var len = self.length()
+        var r   = Vec2()
+        IF len > 0 THEN
+            r.x = self.x / len
+            r.y = self.y / len
+        END
+        return r
+    end
+
+    func distance(other)
+        var dx = self.x - other.x
+        var dy = self.y - other.y
+        return sqrt(dx * dx + dy * dy)
+    end
+
+    func distanceSq(other)
+        var dx = self.x - other.x
+        var dy = self.y - other.y
+        return dx * dx + dy * dy
+    end
+
+    func lerp(other, t)
+        var r = Vec2()
+        r.x = self.x + (other.x - self.x) * t
+        r.y = self.y + (other.y - self.y) * t
+        return r
+    end
+
+    func angle()
+        return atan2(self.y, self.x)
+    end
+
+    func rotate(radians)
+        var c = cos(radians)
+        var s = sin(radians)
+        var r = Vec2()
+        r.x = self.x * c - self.y * s
+        r.y = self.x * s + self.y * c
+        return r
+    end
+
+    func perpendicular()
+        var r = Vec2()
+        r.x = -self.y
+        r.y = self.x
+        return r
+    end
+
+    func reflect(normal)
+        var d   = self.dot(normal) * 2
+        var r   = Vec2()
+        r.x     = self.x - normal.x * d
+        r.y     = self.y - normal.y * d
+        return r
+    end
+
+    func clamp(minLen, maxLen)
+        var len = self.length()
+        IF len == 0 THEN return Vec2() END
+        IF len < minLen THEN return self.scale(minLen / len) END
+        IF len > maxLen THEN return self.scale(maxLen / len) END
+        return self
+    end
+
+    func negate()
+        var r = Vec2()
+        r.x = -self.x
+        r.y = -self.y
+        return r
+    end
+
+    func equals(other)
+        return abs(self.x - other.x) < 0.0001 and
+               abs(self.y - other.y) < 0.0001
+    end
+
+    func toString()
+        return f"Vec2({self.x}, {self.y})"
+    end
+
+    func copy()
+        var r = Vec2()
+        r.x = self.x
+        r.y = self.y
+        return r
+    end
+
+    func toArray()
+        return Array(self.x, self.y)
+    end
+
+    -- static constructors
+    static func zero()
+        return Vec2()
+    end
+
+    static func one()
+        var v = Vec2()
+        v.x = 1
+        v.y = 1
+        return v
+    end
+
+    static func up()
+        var v = Vec2()
+        v.x = 0
+        v.y = -1
+        return v
+    end
+
+    static func down()
+        var v = Vec2()
+        v.x = 0
+        v.y = 1
+        return v
+    end
+
+    static func left()
+        var v = Vec2()
+        v.x = -1
+        v.y = 0
+        return v
+    end
+
+    static func right()
+        var v = Vec2()
+        v.x = 1
+        v.y = 0
+        return v
+    end
+
+    static func fromAngle(radians)
+        var v = Vec2()
+        v.x = cos(radians)
+        v.y = sin(radians)
+        return v
+    end
+
+    static func random()
+        var v = Vec2()
+        v.x = random() * 2 - 1
+        v.y = random() * 2 - 1
+        return v.normalize()
+    end
+end
+
+-- ============================================================
+-- VEC3 -- 3D Vector
+-- ============================================================
+
+Class Vec3
+    var x = 0
+    var y = 0
+    var z = 0
+
+    func init(nx, ny, nz)
+        self.x = nx ?? 0
+        self.y = ny ?? 0
+        self.z = nz ?? 0
+    end
+
+    func set(nx, ny, nz)
+        self.x = nx
+        self.y = ny
+        self.z = nz
+        return self
+    end
+
+    func add(other)
+        var r = Vec3()
+        r.x = self.x + other.x
+        r.y = self.y + other.y
+        r.z = self.z + other.z
+        return r
+    end
+
+    func sub(other)
+        var r = Vec3()
+        r.x = self.x - other.x
+        r.y = self.y - other.y
+        r.z = self.z - other.z
+        return r
+    end
+
+    func scale(s)
+        var r = Vec3()
+        r.x = self.x * s
+        r.y = self.y * s
+        r.z = self.z * s
+        return r
+    end
+
+    func dot(other)
+        return self.x * other.x + self.y * other.y + self.z * other.z
+    end
+
+    func cross(other)
+        var r = Vec3()
+        r.x = self.y * other.z - self.z * other.y
+        r.y = self.z * other.x - self.x * other.z
+        r.z = self.x * other.y - self.y * other.x
+        return r
+    end
+
+    func length()
+        return sqrt(self.x*self.x + self.y*self.y + self.z*self.z)
+    end
+
+    func lengthSq()
+        return self.x*self.x + self.y*self.y + self.z*self.z
+    end
+
+    func normalize()
+        var len = self.length()
+        IF len == 0 THEN return Vec3() END
+        return self.scale(1 / len)
+    end
+
+    func distance(other)
+        var dx = self.x - other.x
+        var dy = self.y - other.y
+        var dz = self.z - other.z
+        return sqrt(dx*dx + dy*dy + dz*dz)
+    end
+
+    func lerp(other, t)
+        var r = Vec3()
+        r.x = self.x + (other.x - self.x) * t
+        r.y = self.y + (other.y - self.y) * t
+        r.z = self.z + (other.z - self.z) * t
+        return r
+    end
+
+    func negate()
+        var r = Vec3()
+        r.x = -self.x
+        r.y = -self.y
+        r.z = -self.z
+        return r
+    end
+
+    func reflect(normal)
+        var d   = self.dot(normal) * 2
+        var r   = Vec3()
+        r.x     = self.x - normal.x * d
+        r.y     = self.y - normal.y * d
+        r.z     = self.z - normal.z * d
+        return r
+    end
+
+    func angleTo(other)
+        var d = self.dot(other)
+        var l = self.length() * other.length()
+        IF l == 0 THEN return 0 END
+        return acos(d / l)
+    end
+
+    func projectOnto(other)
+        var d = self.dot(other)
+        var l = other.lengthSq()
+        IF l == 0 THEN return Vec3() END
+        return other.scale(d / l)
+    end
+
+    func copy()
+        var r = Vec3()
+        r.x = self.x
+        r.y = self.y
+        r.z = self.z
+        return r
+    end
+
+    func toString()
+        return f"Vec3({self.x}, {self.y}, {self.z})"
+    end
+
+    func toVec2()
+        var r = Vec2()
+        r.x = self.x
+        r.y = self.y
+        return r
+    end
+
+    static func zero()  return Vec3() end
+    static func one()
+        var v = Vec3()
+        v.x = 1 v.y = 1 v.z = 1
+        return v
+    end
+    static func up()
+        var v = Vec3()
+        v.y = 1
+        return v
+    end
+    static func forward()
+        var v = Vec3()
+        v.z = -1
+        return v
+    end
+    static func right()
+        var v = Vec3()
+        v.x = 1
+        return v
+    end
+end
+
+-- ============================================================
+-- COLOR -- RGBA Color
+-- ============================================================
+
+Class Color
+    var r = 1
+    var g = 1
+    var b = 1
+    var a = 1
+
+    func init(cr, cg, cb, ca)
+        self.r = cr ?? 1
+        self.g = cg ?? 1
+        self.b = cb ?? 1
+        self.a = ca ?? 1
+    end
+
+    func set(cr, cg, cb, ca)
+        self.r = cr
+        self.g = cg
+        self.b = cb
+        self.a = ca ?? 1
+        return self
+    end
+
+    func lerp(other, t)
+        var c = Color()
+        c.r = self.r + (other.r - self.r) * t
+        c.g = self.g + (other.g - self.g) * t
+        c.b = self.b + (other.b - self.b) * t
+        c.a = self.a + (other.a - self.a) * t
+        return c
+    end
+
+    func multiply(other)
+        var c = Color()
+        c.r = self.r * other.r
+        c.g = self.g * other.g
+        c.b = self.b * other.b
+        c.a = self.a * other.a
+        return c
+    end
+
+    func withAlpha(na)
+        var c = Color()
+        c.r = self.r
+        c.g = self.g
+        c.b = self.b
+        c.a = na
+        return c
+    end
+
+    func toHex()
+        var ri = floor(self.r * 255)
+        var gi = floor(self.g * 255)
+        var bi = floor(self.b * 255)
+        return f"#{ri}{gi}{bi}"
+    end
+
+    func toString()
+        return f"Color({self.r}, {self.g}, {self.b}, {self.a})"
+    end
+
+    func copy()
+        var c = Color()
+        c.r = self.r  c.g = self.g
+        c.b = self.b  c.a = self.a
+        return c
+    end
+
+    static func white()  var c=Color() c.r=1 c.g=1 c.b=1 c.a=1 return c end
+    static func black()  var c=Color() c.r=0 c.g=0 c.b=0 c.a=1 return c end
+    static func red()    var c=Color() c.r=1 c.g=0 c.b=0 c.a=1 return c end
+    static func green()  var c=Color() c.r=0 c.g=1 c.b=0 c.a=1 return c end
+    static func blue()   var c=Color() c.r=0 c.g=0 c.b=1 c.a=1 return c end
+    static func yellow() var c=Color() c.r=1 c.g=1 c.b=0 c.a=1 return c end
+    static func cyan()   var c=Color() c.r=0 c.g=1 c.b=1 c.a=1 return c end
+    static func magenta() var c=Color() c.r=1 c.g=0 c.b=1 c.a=1 return c end
+    static func transparent() var c=Color() c.r=0 c.g=0 c.b=0 c.a=0 return c end
+
+    static func fromHSV(h, s, v)
+        var c = Color()
+        var i = floor(h * 6)
+        var f = h * 6 - i
+        var p = v * (1 - s)
+        var q = v * (1 - f * s)
+        var t = v * (1 - (1 - f) * s)
+        var m = i - floor(i / 6) * 6
+        IF m == 0 THEN c.r=v c.g=t c.b=p END
+        IF m == 1 THEN c.r=q c.g=v c.b=p END
+        IF m == 2 THEN c.r=p c.g=v c.b=t END
+        IF m == 3 THEN c.r=p c.g=q c.b=v END
+        IF m == 4 THEN c.r=t c.g=p c.b=v END
+        IF m == 5 THEN c.r=v c.g=p c.b=q END
+        c.a = 1
+        return c
+    end
+end
+
+-- ============================================================
+-- RECT -- Rectangle (x, y, width, height)
+-- ============================================================
+
+Class Rect
+    var x      = 0
+    var y      = 0
+    var width  = 0
+    var height = 0
+
+    func init(rx, ry, rw, rh)
+        self.x      = rx ?? 0
+        self.y      = ry ?? 0
+        self.width  = rw ?? 0
+        self.height = rh ?? 0
+    end
+
+    func set(rx, ry, rw, rh)
+        self.x=rx self.y=ry self.width=rw self.height=rh
+        return self
+    end
+
+    func right()   return self.x + self.width  end
+    func bottom()  return self.y + self.height end
+    func centerX() return self.x + self.width  / 2 end
+    func centerY() return self.y + self.height / 2 end
+    func area()    return self.width * self.height end
+
+    func contains(px, py)
+        return px >= self.x and px <= self.x + self.width and
+               py >= self.y and py <= self.y + self.height
+    end
+
+    func containsPoint(pt)
+        return self.contains(pt.x, pt.y)
+    end
+
+    func intersects(other)
+        return self.x < other.x + other.width  and
+               self.x + self.width  > other.x  and
+               self.y < other.y + other.height and
+               self.y + self.height > other.y
+    end
+
+    func intersection(other)
+        var r = Rect()
+        r.x = max(self.x, other.x)
+        r.y = max(self.y, other.y)
+        r.width  = min(self.x + self.width,  other.x + other.width)  - r.x
+        r.height = min(self.y + self.height, other.y + other.height) - r.y
+        IF r.width < 0  THEN r.width  = 0 END
+        IF r.height < 0 THEN r.height = 0 END
+        return r
+    end
+
+    func union(other)
+        var r = Rect()
+        r.x = min(self.x, other.x)
+        r.y = min(self.y, other.y)
+        r.width  = max(self.x + self.width,  other.x + other.width)  - r.x
+        r.height = max(self.y + self.height, other.y + other.height) - r.y
+        return r
+    end
+
+    func expand(amount)
+        var r = Rect()
+        r.x      = self.x - amount
+        r.y      = self.y - amount
+        r.width  = self.width  + amount * 2
+        r.height = self.height + amount * 2
+        return r
+    end
+
+    func translate(dx, dy)
+        var r = Rect()
+        r.x      = self.x + dx
+        r.y      = self.y + dy
+        r.width  = self.width
+        r.height = self.height
+        return r
+    end
+
+    func scale(sx, sy)
+        var r = Rect()
+        r.x      = self.x * sx
+        r.y      = self.y * (sy ?? sx)
+        r.width  = self.width  * sx
+        r.height = self.height * (sy ?? sx)
+        return r
+    end
+
+    func toCenter()
+        var r = Rect()
+        r.x      = self.x - self.width  / 2
+        r.y      = self.y - self.height / 2
+        r.width  = self.width
+        r.height = self.height
+        return r
+    end
+
+    func isEmpty()
+        return self.width <= 0 or self.height <= 0
+    end
+
+    func copy()
+        var r = Rect()
+        r.x=self.x r.y=self.y r.width=self.width r.height=self.height
+        return r
+    end
+
+    func toString()
+        return f"Rect({self.x}, {self.y}, {self.width}, {self.height})"
+    end
+end
+
+-- ============================================================
+-- RANGE -- numeric range
+-- ============================================================
+
+Class Range
+    var min = 0
+    var max = 1
+
+    func init(rmin, rmax)
+        self.min = rmin ?? 0
+        self.max = rmax ?? 1
+    end
+
+    func length()    return self.max - self.min end
+    func center()    return (self.min + self.max) / 2 end
+    func contains(v) return v >= self.min and v <= self.max end
+
+    func clamp(v)
+        IF v < self.min THEN return self.min END
+        IF v > self.max THEN return self.max END
+        return v
+    end
+
+    func lerp(t)
+        return self.min + (self.max - self.min) * t
+    end
+
+    func normalize(v)
+        var len = self.max - self.min
+        IF len == 0 THEN return 0 END
+        return (v - self.min) / len
+    end
+
+    func random()
+        return self.min + random() * (self.max - self.min)
+    end
+
+    func overlaps(other)
+        return self.min < other.max and self.max > other.min
+    end
+
+    func expand(amount)
+        var r = Range()
+        r.min = self.min - amount
+        r.max = self.max + amount
+        return r
+    end
+
+    func toString()
+        return f"Range({self.min}, {self.max})"
+    end
+end
+
+-- ============================================================
+-- MATH UTILS -- global math functions for games
+-- ============================================================
+
+Class MathUtils
+    static func clamp(v, lo, hi)
+        IF v < lo THEN return lo END
+        IF v > hi THEN return hi END
+        return v
+    end
+
+    static func lerp(a, b, t)
+        return a + (b - a) * t
+    end
+
+    static func smoothstep(edge0, edge1, x)
+        var t = MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1)
+        return t * t * (3 - 2 * t)
+    end
+
+    static func smootherstep(edge0, edge1, x)
+        var t = MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1)
+        return t * t * t * (t * (t * 6 - 15) + 10)
+    end
+
+    static func sign(v)
+        IF v > 0 THEN return 1 END
+        IF v < 0 THEN return -1 END
+        return 0
+    end
+
+    static func round(v)
+        return floor(v + 0.5)
+    end
+
+    static func roundTo(v, decimals)
+        var factor = 10 ^ decimals
+        return floor(v * factor + 0.5) / factor
+    end
+
+    static func map(v, fromMin, fromMax, toMin, toMax)
+        return toMin + (v - fromMin) / (fromMax - fromMin) * (toMax - toMin)
+    end
+
+    static func isPowerOf2(n)
+        return n > 0 and (n and (n - 1)) == 0
+    end
+
+    static func nextPowerOf2(n)
+        var p = 1
+        WHILE p < n DO p = p * 2 END
+        return p
+    end
+
+    static func degreesToRadians(deg)
+        return deg * PI / 180
+    end
+
+    static func radiansToDegrees(rad)
+        return rad * 180 / PI
+    end
+
+    static func pingPong(t, length)
+        t = t - floor(t / (length * 2)) * (length * 2)
+        IF t > length THEN return length * 2 - t END
+        return t
+    end
+
+    static func repeat(t, length)
+        return t - floor(t / length) * length
+    end
+
+    static func approximately(a, b)
+        return abs(a - b) < 0.0001
+    end
+
+    static func angleDistance(a, b)
+        var diff = (b - a + 180) - floor((b - a + 180) / 360) * 360 - 180
+        IF diff < -180 THEN diff = diff + 360 END
+        return diff
+    end
+
+    static func moveTo(current, target, step)
+        IF abs(target - current) <= step THEN return target END
+        IF current < target THEN return current + step END
+        return current - step
+    end
+
+    static func moveToAngle(current, target, step)
+        var delta = MathUtils.angleDistance(current, target)
+        IF abs(delta) <= step THEN return target END
+        IF delta > 0 THEN return current + step END
+        return current - step
+    end
+end
+
+-- ============================================================
+-- EASING -- animation easing functions
+-- ============================================================
+
+Class Easing
+    static func linear(t)        return t end
+    static func quadIn(t)        return t * t end
+    static func quadOut(t)       return t * (2 - t) end
+    static func quadInOut(t)
+        IF t < 0.5 THEN return 2 * t * t END
+        return -1 + (4 - 2 * t) * t
+    end
+    static func cubicIn(t)       return t * t * t end
+    static func cubicOut(t)
+        var f = t - 1
+        return f * f * f + 1
+    end
+    static func cubicInOut(t)
+        IF t < 0.5 THEN return 4 * t * t * t END
+        var f = 2 * t - 2
+        return 0.5 * f * f * f + 1
+    end
+    static func sineIn(t)        return 1 - cos(t * PI / 2) end
+    static func sineOut(t)       return sin(t * PI / 2) end
+    static func sineInOut(t)     return 0.5 * (1 - cos(PI * t)) end
+    static func elasticOut(t)
+        var p = 0.3
+        return (2 ^ (-10 * t)) * sin((t - p / 4) * (2 * PI) / p) + 1
+    end
+    static func bounceOut(t)
+        IF t < 1 / 2.75 THEN return 7.5625 * t * t END
+        IF t < 2 / 2.75 THEN
+            var ft = t - 1.5 / 2.75
+            return 7.5625 * ft * ft + 0.75
+        END
+        IF t < 2.5 / 2.75 THEN
+            var ft = t - 2.25 / 2.75
+            return 7.5625 * ft * ft + 0.9375
+        END
+        var ft = t - 2.625 / 2.75
+        return 7.5625 * ft * ft + 0.984375
+    end
+    static func bounceIn(t)      return 1 - Easing.bounceOut(1 - t) end
+    static func backIn(t)
+        var s = 1.70158
+        return t * t * ((s + 1) * t - s)
+    end
+    static func backOut(t)
+        var s = 1.70158
+        var f = t - 1
+        return f * f * ((s + 1) * f + s) + 1
+    end
+end

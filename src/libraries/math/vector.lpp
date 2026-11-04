@@ -1,0 +1,1754 @@
+-- math/vector.lpp
+-- Lua++ Vector & Matrix Math Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 16
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random
+-- * No pow,atan,atan2,log,exp,tan,asin,acos,fmod
+--
+-- Classes:
+--   Vec2        -- 2D vector (x, y)
+--   Vec3        -- 3D vector (x, y, z)
+--   Vec4        -- 4D vector (x, y, z, w)
+--   Mat2        -- 2x2 matrix
+--   Mat3        -- 3x3 matrix (for 2D homogeneous transforms)
+--   Transform2D -- position + rotation + scale
+--   Rect        -- rectangle with utility methods
+--   Color       -- RGBA color with blending
+--   Range       -- min..max range with clamping/mapping
+--   Curve       -- simple Bezier curve evaluation
+
+-- ============================================================
+-- MATH HELPERS (compensate for missing builtins)
+-- ============================================================
+
+var V_PI      = 3.14159265358979
+var V_TAU     = 6.28318530717959
+var V_HALF_PI = 1.5707963267949
+var V_DEG2RAD = 0.01745329251994
+var V_RAD2DEG = 57.2957795130823
+var V_EPSILON = 0.000001
+
+func v_powi(base, n)
+  if n == 0 then return 1.0 end
+  var r = 1.0
+  var i = 1
+  WHILE i <= n DO
+    r *= base
+    i += 1
+  END
+  return r
+end
+
+func v_sign(v)
+  if v > 0 then return 1.0 end
+  if v < 0 then return -1.0 end
+  return 0.0
+end
+
+func v_clamp(v, lo, hi)
+  if v < lo then return lo end
+  if v > hi then return hi end
+  return v
+end
+
+func v_lerp(a, b, t)
+  return a + (b - a) * t
+end
+
+func v_smoothstep(a, b, t)
+  var x = v_clamp((t - a) / (b - a), 0.0, 1.0)
+  return x * x * (3.0 - 2.0 * x)
+end
+
+func v_smootherstep(a, b, t)
+  var x = v_clamp((t - a) / (b - a), 0.0, 1.0)
+  return x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+end
+
+-- atan2 approximation (max error ~0.003 rad)
+func v_atan2(y, x)
+  if x == 0 then
+    if y > 0 then return V_HALF_PI end
+    if y < 0 then return -V_HALF_PI end
+    return 0
+  end
+  var r = 0.0
+  var ay = abs(y)
+  var ax = abs(x)
+  if ax >= ay then
+    var t = ay / ax
+    r = t / (1.0 + 0.28125 * t * t)
+  else
+    var t = ax / ay
+    r = V_HALF_PI - t / (1.0 + 0.28125 * t * t)
+  end
+  if x < 0 then
+    if y >= 0 then r = V_PI - r else r = r - V_PI end
+  elseif y < 0 then
+    r = -r
+  end
+  return r
+end
+
+-- Integer modulo (wraps result to [0, m))
+func v_mod(a, m)
+  if m == 0 then return 0 end
+  var r = a - floor(a / m) * m
+  return r
+end
+
+-- Wrap angle to [-PI, PI]
+func v_wrap_angle(a)
+  WHILE a > V_PI  DO a -= V_TAU END
+  WHILE a < -V_PI DO a += V_TAU END
+  return a
+end
+
+-- Wrap angle to [0, TAU)
+func v_wrap_angle_pos(a)
+  WHILE a >= V_TAU DO a -= V_TAU END
+  WHILE a < 0      DO a += V_TAU END
+  return a
+end
+
+-- Linear map from [a,b] to [c,d]
+func v_map(v, a, b, c, d)
+  if b == a then return c end
+  return c + (v - a) * (d - c) / (b - a)
+end
+
+-- ============================================================
+-- VEC2
+-- ============================================================
+
+Class Vec2
+  var x = 0.0
+  var y = 0.0
+
+  func init(ix, iy)
+    self.x = ix ?? 0.0
+    self.y = iy ?? 0.0
+  end
+
+  func set(ix, iy)
+    self.x = ix ?? 0.0
+    self.y = iy ?? 0.0
+  end
+
+  func clone()
+    var r = Vec2()
+    r:init(self.x, self.y)
+    return r
+  end
+
+  -- Arithmetic
+  func add(other)
+    var r = Vec2()
+    r:init(self.x + other.x, self.y + other.y)
+    return r
+  end
+
+  func addXY(ix, iy)
+    var r = Vec2()
+    r:init(self.x + ix, self.y + iy)
+    return r
+  end
+
+  func sub(other)
+    var r = Vec2()
+    r:init(self.x - other.x, self.y - other.y)
+    return r
+  end
+
+  func scale(s)
+    var r = Vec2()
+    r:init(self.x * s, self.y * s)
+    return r
+  end
+
+  func scaleXY(sx, sy)
+    var r = Vec2()
+    r:init(self.x * sx, self.y * sy)
+    return r
+  end
+
+  func mul(other)
+    var r = Vec2()
+    r:init(self.x * other.x, self.y * other.y)
+    return r
+  end
+
+  func div(s)
+    if abs(s) < V_EPSILON then s = V_EPSILON end
+    var r = Vec2()
+    r:init(self.x / s, self.y / s)
+    return r
+  end
+
+  func negate()
+    var r = Vec2()
+    r:init(-self.x, -self.y)
+    return r
+  end
+
+  -- Products
+  func dot(other)
+    return self.x * other.x + self.y * other.y
+  end
+
+  func cross(other)
+    return self.x * other.y - self.y * other.x
+  end
+
+  -- Length
+  func lengthSq()
+    return self.x * self.x + self.y * self.y
+  end
+
+  func length()
+    return sqrt(self.x * self.x + self.y * self.y)
+  end
+
+  func normalize()
+    var l = self:length()
+    if l < V_EPSILON then
+      var r = Vec2()
+      r:init(0, 0)
+      return r
+    end
+    var r = Vec2()
+    r:init(self.x / l, self.y / l)
+    return r
+  end
+
+  func clampLength(max_len)
+    var l = self:length()
+    if l > max_len and l > V_EPSILON then
+      return self:scale(max_len / l)
+    end
+    return self:clone()
+  end
+
+  -- Distance
+  func distanceTo(other)
+    var dx = self.x - other.x
+    var dy = self.y - other.y
+    return sqrt(dx * dx + dy * dy)
+  end
+
+  func distanceSqTo(other)
+    var dx = self.x - other.x
+    var dy = self.y - other.y
+    return dx * dx + dy * dy
+  end
+
+  -- Angles
+  func angle()
+    return v_atan2(self.y, self.x)
+  end
+
+  func angleTo(other)
+    return v_atan2(other.y - self.y, other.x - self.x)
+  end
+
+  func rotate(angle_r)
+    var ca = cos(angle_r)
+    var sa = sin(angle_r)
+    var r  = Vec2()
+    r:init(self.x * ca - self.y * sa, self.x * sa + self.y * ca)
+    return r
+  end
+
+  static func fromAngle(angle_r)
+    var r = Vec2()
+    r:init(cos(angle_r), sin(angle_r))
+    return r
+  end
+
+  -- Perpendicular (CCW 90 degrees)
+  func perp()
+    var r = Vec2()
+    r:init(-self.y, self.x)
+    return r
+  end
+
+  -- Projection of self onto axis
+  func project(axis)
+    var axis_n = axis:normalize()
+    var d = self:dot(axis_n)
+    return axis_n:scale(d)
+  end
+
+  func projectScalar(axis)
+    var l = axis:length()
+    if l < V_EPSILON then return 0 end
+    return self:dot(axis) / l
+  end
+
+  -- Reflection off normal
+  func reflect(normal)
+    var d = 2.0 * self:dot(normal)
+    var r = Vec2()
+    r:init(self.x - normal.x * d, self.y - normal.y * d)
+    return r
+  end
+
+  -- Interpolation
+  func lerp(other, t)
+    var r = Vec2()
+    r:init(self.x + (other.x - self.x) * t,
+           self.y + (other.y - self.y) * t)
+    return r
+  end
+
+  func slerp(other, t)
+    var a_self  = self:angle()
+    var a_other = other:angle()
+    var l_self  = self:length()
+    var l_other = other:length()
+    var angle   = v_lerp(a_self, a_other, t)
+    var length  = v_lerp(l_self, l_other, t)
+    var r       = Vec2()
+    r:init(cos(angle) * length, sin(angle) * length)
+    return r
+  end
+
+  func moveToward(target, max_dist)
+    var dx   = target.x - self.x
+    var dy   = target.y - self.y
+    var dist = sqrt(dx * dx + dy * dy)
+    if dist <= max_dist or dist < V_EPSILON then
+      return target:clone()
+    end
+    var r = Vec2()
+    r:init(self.x + dx / dist * max_dist,
+           self.y + dy / dist * max_dist)
+    return r
+  end
+
+  -- Comparison
+  func equals(other, tol)
+    tol     = tol ?? V_EPSILON
+    var dx  = self.x - other.x
+    var dy  = self.y - other.y
+    if dx < 0 then dx = -dx end
+    if dy < 0 then dy = -dy end
+    return dx <= tol and dy <= tol
+  end
+
+  func isZero()
+    return abs(self.x) < V_EPSILON and abs(self.y) < V_EPSILON
+  end
+
+  -- Conversion
+  func toVec3(z_val)
+    var r = Vec3()
+    r:init(self.x, self.y, z_val ?? 0)
+    return r
+  end
+
+  func toTable()
+    return {x = self.x, y = self.y}
+  end
+
+  static func fromTable(t)
+    var r = Vec2()
+    r:init(t.x ?? 0, t.y ?? 0)
+    return r
+  end
+
+  static func zero()
+    var r = Vec2()
+    r:init(0, 0)
+    return r
+  end
+
+  static func one()
+    var r = Vec2()
+    r:init(1, 1)
+    return r
+  end
+
+  static func up()
+    var r = Vec2()
+    r:init(0, 1)
+    return r
+  end
+
+  static func right()
+    var r = Vec2()
+    r:init(1, 0)
+    return r
+  end
+
+  func dump()
+    PRINT f"Vec2({self.x}, {self.y})"
+  end
+end
+
+-- ============================================================
+-- VEC3
+-- ============================================================
+
+Class Vec3
+  var x = 0.0
+  var y = 0.0
+  var z = 0.0
+
+  func init(ix, iy, iz)
+    self.x = ix ?? 0.0
+    self.y = iy ?? 0.0
+    self.z = iz ?? 0.0
+  end
+
+  func set(ix, iy, iz)
+    self.x = ix ?? 0.0
+    self.y = iy ?? 0.0
+    self.z = iz ?? 0.0
+  end
+
+  func clone()
+    var r = Vec3()
+    r:init(self.x, self.y, self.z)
+    return r
+  end
+
+  func add(other)
+    var r = Vec3()
+    r:init(self.x + other.x, self.y + other.y, self.z + other.z)
+    return r
+  end
+
+  func sub(other)
+    var r = Vec3()
+    r:init(self.x - other.x, self.y - other.y, self.z - other.z)
+    return r
+  end
+
+  func scale(s)
+    var r = Vec3()
+    r:init(self.x * s, self.y * s, self.z * s)
+    return r
+  end
+
+  func mul(other)
+    var r = Vec3()
+    r:init(self.x * other.x, self.y * other.y, self.z * other.z)
+    return r
+  end
+
+  func negate()
+    var r = Vec3()
+    r:init(-self.x, -self.y, -self.z)
+    return r
+  end
+
+  func dot(other)
+    return self.x * other.x + self.y * other.y + self.z * other.z
+  end
+
+  func cross(other)
+    var r = Vec3()
+    r:init(self.y * other.z - self.z * other.y,
+           self.z * other.x - self.x * other.z,
+           self.x * other.y - self.y * other.x)
+    return r
+  end
+
+  func lengthSq()
+    return self.x * self.x + self.y * self.y + self.z * self.z
+  end
+
+  func length()
+    return sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+  end
+
+  func normalize()
+    var l = self:length()
+    if l < V_EPSILON then
+      var r = Vec3()
+      r:init(0, 0, 0)
+      return r
+    end
+    var r = Vec3()
+    r:init(self.x / l, self.y / l, self.z / l)
+    return r
+  end
+
+  func distanceTo(other)
+    var dx = self.x - other.x
+    var dy = self.y - other.y
+    var dz = self.z - other.z
+    return sqrt(dx * dx + dy * dy + dz * dz)
+  end
+
+  func distanceSqTo(other)
+    var dx = self.x - other.x
+    var dy = self.y - other.y
+    var dz = self.z - other.z
+    return dx * dx + dy * dy + dz * dz
+  end
+
+  func lerp(other, t)
+    var r = Vec3()
+    r:init(self.x + (other.x - self.x) * t,
+           self.y + (other.y - self.y) * t,
+           self.z + (other.z - self.z) * t)
+    return r
+  end
+
+  func reflect(normal)
+    var d = 2.0 * self:dot(normal)
+    var r = Vec3()
+    r:init(self.x - normal.x * d,
+           self.y - normal.y * d,
+           self.z - normal.z * d)
+    return r
+  end
+
+  func project(other)
+    var d2 = other:dot(other)
+    if d2 < V_EPSILON then
+      var r = Vec3()
+      r:init(0, 0, 0)
+      return r
+    end
+    return other:scale(self:dot(other) / d2)
+  end
+
+  func clampLength(max_len)
+    var l = self:length()
+    if l > max_len and l > V_EPSILON then
+      return self:scale(max_len / l)
+    end
+    return self:clone()
+  end
+
+  func equals(other, tol)
+    tol = tol ?? V_EPSILON
+    var dx = abs(self.x - other.x)
+    var dy = abs(self.y - other.y)
+    var dz = abs(self.z - other.z)
+    return dx <= tol and dy <= tol and dz <= tol
+  end
+
+  func isZero()
+    return abs(self.x) < V_EPSILON
+       and abs(self.y) < V_EPSILON
+       and abs(self.z) < V_EPSILON
+  end
+
+  func toVec2()
+    var r = Vec2()
+    r:init(self.x, self.y)
+    return r
+  end
+
+  func toTable()
+    return {x = self.x, y = self.y, z = self.z}
+  end
+
+  static func zero()
+    var r = Vec3()
+    r:init(0, 0, 0)
+    return r
+  end
+
+  static func one()
+    var r = Vec3()
+    r:init(1, 1, 1)
+    return r
+  end
+
+  static func up()
+    var r = Vec3()
+    r:init(0, 1, 0)
+    return r
+  end
+
+  static func forward()
+    var r = Vec3()
+    r:init(0, 0, 1)
+    return r
+  end
+
+  static func right()
+    var r = Vec3()
+    r:init(1, 0, 0)
+    return r
+  end
+
+  func dump()
+    PRINT f"Vec3({self.x}, {self.y}, {self.z})"
+  end
+end
+
+-- ============================================================
+-- VEC4
+-- ============================================================
+
+Class Vec4
+  var x = 0.0
+  var y = 0.0
+  var z = 0.0
+  var w = 1.0
+
+  func init(ix, iy, iz, iw)
+    self.x = ix ?? 0.0
+    self.y = iy ?? 0.0
+    self.z = iz ?? 0.0
+    self.w = iw ?? 1.0
+  end
+
+  func clone()
+    var r = Vec4()
+    r:init(self.x, self.y, self.z, self.w)
+    return r
+  end
+
+  func add(other)
+    var r = Vec4()
+    r:init(self.x + other.x, self.y + other.y,
+           self.z + other.z, self.w + other.w)
+    return r
+  end
+
+  func sub(other)
+    var r = Vec4()
+    r:init(self.x - other.x, self.y - other.y,
+           self.z - other.z, self.w - other.w)
+    return r
+  end
+
+  func scale(s)
+    var r = Vec4()
+    r:init(self.x * s, self.y * s, self.z * s, self.w * s)
+    return r
+  end
+
+  func dot(other)
+    return self.x * other.x + self.y * other.y
+         + self.z * other.z + self.w * other.w
+  end
+
+  func length()
+    return sqrt(self.x * self.x + self.y * self.y
+              + self.z * self.z + self.w * self.w)
+  end
+
+  func normalize()
+    var l = self:length()
+    if l < V_EPSILON then return self:clone() end
+    var r = Vec4()
+    r:init(self.x / l, self.y / l, self.z / l, self.w / l)
+    return r
+  end
+
+  func lerp(other, t)
+    var r = Vec4()
+    r:init(self.x + (other.x - self.x) * t,
+           self.y + (other.y - self.y) * t,
+           self.z + (other.z - self.z) * t,
+           self.w + (other.w - self.w) * t)
+    return r
+  end
+
+  func toVec3()
+    var r = Vec3()
+    r:init(self.x, self.y, self.z)
+    return r
+  end
+
+  func toTable()
+    return {x = self.x, y = self.y, z = self.z, w = self.w}
+  end
+
+  func dump()
+    PRINT f"Vec4({self.x}, {self.y}, {self.z}, {self.w})"
+  end
+end
+
+-- ============================================================
+-- MAT2  (2x2 matrix)
+-- Row-major: m11 m12 / m21 m22
+-- ============================================================
+
+Class Mat2
+  var m11 = 1.0  var m12 = 0.0
+  var m21 = 0.0  var m22 = 1.0
+
+  func init(a, b, c, d)
+    self.m11 = a ?? 1.0
+    self.m12 = b ?? 0.0
+    self.m21 = c ?? 0.0
+    self.m22 = d ?? 1.0
+  end
+
+  func clone()
+    var r = Mat2()
+    r:init(self.m11, self.m12, self.m21, self.m22)
+    return r
+  end
+
+  static func identity()
+    var r = Mat2()
+    r:init(1, 0, 0, 1)
+    return r
+  end
+
+  static func rotation(angle_r)
+    var ca = cos(angle_r)
+    var sa = sin(angle_r)
+    var r  = Mat2()
+    r:init(ca, -sa, sa, ca)
+    return r
+  end
+
+  static func scaling(sx, sy)
+    var r = Mat2()
+    r:init(sx, 0, 0, sy)
+    return r
+  end
+
+  func mul(other)
+    var r = Mat2()
+    r:init(self.m11 * other.m11 + self.m12 * other.m21,
+           self.m11 * other.m12 + self.m12 * other.m22,
+           self.m21 * other.m11 + self.m22 * other.m21,
+           self.m21 * other.m12 + self.m22 * other.m22)
+    return r
+  end
+
+  func mulVec2(v)
+    var r = Vec2()
+    r:init(self.m11 * v.x + self.m12 * v.y,
+           self.m21 * v.x + self.m22 * v.y)
+    return r
+  end
+
+  func determinant()
+    return self.m11 * self.m22 - self.m12 * self.m21
+  end
+
+  func transpose()
+    var r = Mat2()
+    r:init(self.m11, self.m21, self.m12, self.m22)
+    return r
+  end
+
+  func inverse()
+    var det = self:determinant()
+    if abs(det) < V_EPSILON then return Mat2.identity() end
+    var inv = 1.0 / det
+    var r   = Mat2()
+    r:init( self.m22 * inv, -self.m12 * inv,
+           -self.m21 * inv,  self.m11 * inv)
+    return r
+  end
+
+  func add(other)
+    var r = Mat2()
+    r:init(self.m11 + other.m11, self.m12 + other.m12,
+           self.m21 + other.m21, self.m22 + other.m22)
+    return r
+  end
+
+  func scale(s)
+    var r = Mat2()
+    r:init(self.m11 * s, self.m12 * s,
+           self.m21 * s, self.m22 * s)
+    return r
+  end
+
+  func dump()
+    PRINT f"Mat2([{self.m11},{self.m12}] [{self.m21},{self.m22}])"
+  end
+end
+
+-- ============================================================
+-- MAT3  (3x3 matrix for 2D homogeneous transforms)
+-- ============================================================
+
+Class Mat3
+  var m11=1.0  var m12=0.0  var m13=0.0
+  var m21=0.0  var m22=1.0  var m23=0.0
+  var m31=0.0  var m32=0.0  var m33=1.0
+
+  func init(a,b,c,d,e,f,g,h,i)
+    self.m11 = a ?? 1.0
+    self.m12 = b ?? 0.0
+    self.m13 = c ?? 0.0
+    self.m21 = d ?? 0.0
+    self.m22 = e ?? 1.0
+    self.m23 = f ?? 0.0
+    self.m31 = g ?? 0.0
+    self.m32 = h ?? 0.0
+    self.m33 = i ?? 1.0
+  end
+
+  func clone()
+    var r = Mat3()
+    r:init(self.m11, self.m12, self.m13,
+           self.m21, self.m22, self.m23,
+           self.m31, self.m32, self.m33)
+    return r
+  end
+
+  static func identity()
+    var r = Mat3()
+    r:init(1,0,0, 0,1,0, 0,0,1)
+    return r
+  end
+
+  static func translation(tx, ty)
+    var r = Mat3()
+    r:init(1, 0, tx,
+           0, 1, ty,
+           0, 0, 1)
+    return r
+  end
+
+  static func rotation2D(angle_r)
+    var ca = cos(angle_r)
+    var sa = sin(angle_r)
+    var r  = Mat3()
+    r:init(ca, -sa, 0,
+           sa,  ca, 0,
+            0,   0, 1)
+    return r
+  end
+
+  static func scaling2D(sx, sy)
+    var r = Mat3()
+    r:init(sx, 0, 0,
+            0, sy, 0,
+            0, 0, 1)
+    return r
+  end
+
+  func mul(other)
+    var r = Mat3()
+    r.m11 = self.m11*other.m11 + self.m12*other.m21 + self.m13*other.m31
+    r.m12 = self.m11*other.m12 + self.m12*other.m22 + self.m13*other.m32
+    r.m13 = self.m11*other.m13 + self.m12*other.m23 + self.m13*other.m33
+    r.m21 = self.m21*other.m11 + self.m22*other.m21 + self.m23*other.m31
+    r.m22 = self.m21*other.m12 + self.m22*other.m22 + self.m23*other.m32
+    r.m23 = self.m21*other.m13 + self.m22*other.m23 + self.m23*other.m33
+    r.m31 = self.m31*other.m11 + self.m32*other.m21 + self.m33*other.m31
+    r.m32 = self.m31*other.m12 + self.m32*other.m22 + self.m33*other.m32
+    r.m33 = self.m31*other.m13 + self.m32*other.m23 + self.m33*other.m33
+    return r
+  end
+
+  func mulVec2(v)
+    var rx = self.m11 * v.x + self.m12 * v.y + self.m13
+    var ry = self.m21 * v.x + self.m22 * v.y + self.m23
+    var r  = Vec2()
+    r:init(rx, ry)
+    return r
+  end
+
+  func mulVec3(v)
+    var rx = self.m11*v.x + self.m12*v.y + self.m13*v.z
+    var ry = self.m21*v.x + self.m22*v.y + self.m23*v.z
+    var rz = self.m31*v.x + self.m32*v.y + self.m33*v.z
+    var r  = Vec3()
+    r:init(rx, ry, rz)
+    return r
+  end
+
+  func determinant()
+    return self.m11*(self.m22*self.m33 - self.m23*self.m32)
+         - self.m12*(self.m21*self.m33 - self.m23*self.m31)
+         + self.m13*(self.m21*self.m32 - self.m22*self.m31)
+  end
+
+  func transpose()
+    var r = Mat3()
+    r:init(self.m11, self.m21, self.m31,
+           self.m12, self.m22, self.m32,
+           self.m13, self.m23, self.m33)
+    return r
+  end
+
+  func translate(tx, ty)
+    var t = Mat3.translation(tx, ty)
+    return self:mul(t)
+  end
+
+  func rotate(angle_r)
+    var t = Mat3.rotation2D(angle_r)
+    return self:mul(t)
+  end
+
+  func scaleMat(sx, sy)
+    var t = Mat3.scaling2D(sx, sy)
+    return self:mul(t)
+  end
+
+  func dump()
+    PRINT f"Mat3([{self.m11},{self.m12},{self.m13}]"
+    PRINT f"     [{self.m21},{self.m22},{self.m23}]"
+    PRINT f"     [{self.m31},{self.m32},{self.m33}])"
+  end
+end
+
+-- ============================================================
+-- TRANSFORM2D
+-- Position + Rotation + Scale in 2D
+-- ============================================================
+
+Class Transform2D
+  var pos_x   = 0.0
+  var pos_y   = 0.0
+  var rot     = 0.0
+  var scale_x = 1.0
+  var scale_y = 1.0
+
+  func init(px, py, r, sx, sy)
+    self.pos_x   = px ?? 0.0
+    self.pos_y   = py ?? 0.0
+    self.rot     = r  ?? 0.0
+    self.scale_x = sx ?? 1.0
+    self.scale_y = sy ?? 1.0
+  end
+
+  func clone()
+    var r = Transform2D()
+    r:init(self.pos_x, self.pos_y, self.rot, self.scale_x, self.scale_y)
+    return r
+  end
+
+  func setPosition(px, py)
+    self.pos_x = px
+    self.pos_y = py
+  end
+
+  func setRotation(r)
+    self.rot = r
+  end
+
+  func setScale(sx, sy)
+    self.scale_x = sx
+    self.scale_y = sy ?? sx
+  end
+
+  func translate(dx, dy)
+    self.pos_x += dx
+    self.pos_y += dy
+  end
+
+  func rotateBy(delta)
+    self.rot += delta
+    self.rot = v_wrap_angle(self.rot)
+  end
+
+  func toMatrix()
+    var ca = cos(self.rot)
+    var sa = sin(self.rot)
+    var r  = Mat3()
+    r:init(ca * self.scale_x, -sa * self.scale_y, self.pos_x,
+           sa * self.scale_x,  ca * self.scale_y, self.pos_y,
+           0, 0, 1)
+    return r
+  end
+
+  func transformPoint(px, py)
+    var ca = cos(self.rot)
+    var sa = sin(self.rot)
+    var lx = px * self.scale_x
+    var ly = py * self.scale_y
+    var r  = Vec2()
+    r:init(ca * lx - sa * ly + self.pos_x,
+           sa * lx + ca * ly + self.pos_y)
+    return r
+  end
+
+  func inverseTransformPoint(px, py)
+    var dx = px - self.pos_x
+    var dy = py - self.pos_y
+    var ca = cos(-self.rot)
+    var sa = sin(-self.rot)
+    var rx = ca * dx - sa * dy
+    var ry = sa * dx + ca * dy
+    var r  = Vec2()
+    r:init(rx / self.scale_x, ry / self.scale_y)
+    return r
+  end
+
+  func lerp(other, t)
+    var r = Transform2D()
+    r:init(self.pos_x   + (other.pos_x   - self.pos_x)   * t,
+           self.pos_y   + (other.pos_y   - self.pos_y)   * t,
+           self.rot     + (other.rot     - self.rot)     * t,
+           self.scale_x + (other.scale_x - self.scale_x) * t,
+           self.scale_y + (other.scale_y - self.scale_y) * t)
+    return r
+  end
+
+  func getPosition()
+    return {x = self.pos_x, y = self.pos_y}
+  end
+
+  func getForward()
+    var r = Vec2()
+    r:init(cos(self.rot), sin(self.rot))
+    return r
+  end
+
+  func getRight()
+    var r = Vec2()
+    r:init(cos(self.rot + V_HALF_PI), sin(self.rot + V_HALF_PI))
+    return r
+  end
+
+  func dump()
+    PRINT f"Transform2D(pos=({self.pos_x},{self.pos_y}) rot={self.rot} scale=({self.scale_x},{self.scale_y}))"
+  end
+end
+
+-- ============================================================
+-- RECT  (x, y, width, height)
+-- ============================================================
+
+Class Rect
+  var x = 0.0
+  var y = 0.0
+  var w = 0.0
+  var h = 0.0
+
+  func init(ix, iy, iw, ih)
+    self.x = ix ?? 0.0
+    self.y = iy ?? 0.0
+    self.w = iw ?? 0.0
+    self.h = ih ?? 0.0
+  end
+
+  func clone()
+    var r = Rect()
+    r:init(self.x, self.y, self.w, self.h)
+    return r
+  end
+
+  func right()  return self.x + self.w end
+  func bottom() return self.y + self.h end
+  func centerX() return self.x + self.w * 0.5 end
+  func centerY() return self.y + self.h * 0.5 end
+  func center() return {x = self.x + self.w * 0.5, y = self.y + self.h * 0.5} end
+  func area()   return self.w * self.h end
+
+  func contains(px, py)
+    return px >= self.x and px <= self.x + self.w
+       and py >= self.y and py <= self.y + self.h
+  end
+
+  func containsRect(other)
+    return other.x >= self.x and other.y >= self.y
+       and other.x + other.w <= self.x + self.w
+       and other.y + other.h <= self.y + self.h
+  end
+
+  func intersects(other)
+    return self.x < other.x + other.w and self.x + self.w > other.x
+       and self.y < other.y + other.h and self.y + self.h > other.y
+  end
+
+  func intersection(other)
+    var ix = max(self.x, other.x)
+    var iy = max(self.y, other.y)
+    var iw = min(self.x + self.w, other.x + other.w) - ix
+    var ih = min(self.y + self.h, other.y + other.h) - iy
+    if iw <= 0 or ih <= 0 then return nil end
+    var r = Rect()
+    r:init(ix, iy, iw, ih)
+    return r
+  end
+
+  func union(other)
+    var ux = min(self.x, other.x)
+    var uy = min(self.y, other.y)
+    var ur = max(self.x + self.w, other.x + other.w)
+    var ub = max(self.y + self.h, other.y + other.h)
+    var r  = Rect()
+    r:init(ux, uy, ur - ux, ub - uy)
+    return r
+  end
+
+  func expand(amount)
+    var r = Rect()
+    r:init(self.x - amount, self.y - amount,
+           self.w + amount * 2, self.h + amount * 2)
+    return r
+  end
+
+  func translate(dx, dy)
+    var r = Rect()
+    r:init(self.x + dx, self.y + dy, self.w, self.h)
+    return r
+  end
+
+  func scale(s)
+    var r = Rect()
+    r:init(self.x * s, self.y * s, self.w * s, self.h * s)
+    return r
+  end
+
+  func clampPoint(px, py)
+    return {x = v_clamp(px, self.x, self.x + self.w),
+            y = v_clamp(py, self.y, self.y + self.h)}
+  end
+
+  func lerp(other, t)
+    var r = Rect()
+    r:init(self.x + (other.x - self.x) * t,
+           self.y + (other.y - self.y) * t,
+           self.w + (other.w - self.w) * t,
+           self.h + (other.h - self.h) * t)
+    return r
+  end
+
+  func dump()
+    PRINT f"Rect({self.x},{self.y},{self.w},{self.h})"
+  end
+end
+
+-- ============================================================
+-- COLOR  (r, g, b, a in 0.0..1.0 range)
+-- ============================================================
+
+Class Color
+  var r = 1.0
+  var g = 1.0
+  var b = 1.0
+  var a = 1.0
+
+  func init(ir, ig, ib, ia)
+    self.r = ir ?? 1.0
+    self.g = ig ?? 1.0
+    self.b = ib ?? 1.0
+    self.a = ia ?? 1.0
+  end
+
+  func clone()
+    var c = Color()
+    c:init(self.r, self.g, self.b, self.a)
+    return c
+  end
+
+  func lerp(other, t)
+    var c = Color()
+    c:init(self.r + (other.r - self.r) * t,
+           self.g + (other.g - self.g) * t,
+           self.b + (other.b - self.b) * t,
+           self.a + (other.a - self.a) * t)
+    return c
+  end
+
+  func withAlpha(ia)
+    var c = self:clone()
+    c.a = ia
+    return c
+  end
+
+  func premultiply()
+    var c = Color()
+    c:init(self.r * self.a, self.g * self.a, self.b * self.a, self.a)
+    return c
+  end
+
+  func toRGBA8()
+    var ir = floor(v_clamp(self.r, 0, 1) * 255)
+    var ig = floor(v_clamp(self.g, 0, 1) * 255)
+    var ib = floor(v_clamp(self.b, 0, 1) * 255)
+    var ia = floor(v_clamp(self.a, 0, 1) * 255)
+    return {r=ir, g=ig, b=ib, a=ia}
+  end
+
+  static func fromRGBA8(ir, ig, ib, ia)
+    var c = Color()
+    c:init(ir / 255.0, ig / 255.0, ib / 255.0, (ia ?? 255) / 255.0)
+    return c
+  end
+
+  static func red()    var c=Color() c:init(1,0,0,1) return c end
+  static func green()  var c=Color() c:init(0,1,0,1) return c end
+  static func blue()   var c=Color() c:init(0,0,1,1) return c end
+  static func white()  var c=Color() c:init(1,1,1,1) return c end
+  static func black()  var c=Color() c:init(0,0,0,1) return c end
+  static func yellow() var c=Color() c:init(1,1,0,1) return c end
+  static func cyan()   var c=Color() c:init(0,1,1,1) return c end
+  static func clear()  var c=Color() c:init(0,0,0,0) return c end
+
+  func dump()
+    PRINT f"Color(r={self.r},g={self.g},b={self.b},a={self.a})"
+  end
+end
+
+-- ============================================================
+-- RANGE  (min..max interval)
+-- ============================================================
+
+Class Range
+  var lo = 0.0
+  var hi = 1.0
+
+  func init(a, b)
+    self.lo = a ?? 0.0
+    self.hi = b ?? 1.0
+  end
+
+  func contains(v)
+    return v >= self.lo and v <= self.hi
+  end
+
+  func clamp(v)
+    return v_clamp(v, self.lo, self.hi)
+  end
+
+  func normalize(v)
+    var span = self.hi - self.lo
+    if abs(span) < V_EPSILON then return 0 end
+    return (v - self.lo) / span
+  end
+
+  func lerp(t)
+    return self.lo + (self.hi - self.lo) * t
+  end
+
+  func map(v, target)
+    var t = self:normalize(v)
+    return target:lerp(t)
+  end
+
+  func span()
+    return self.hi - self.lo
+  end
+
+  func center()
+    return (self.lo + self.hi) * 0.5
+  end
+
+  func expand(amount)
+    var r = Range()
+    r:init(self.lo - amount, self.hi + amount)
+    return r
+  end
+
+  func random()
+    return self.lo + random() * (self.hi - self.lo)
+  end
+
+  func overlaps(other)
+    return self.lo <= other.hi and self.hi >= other.lo
+  end
+
+  func dump()
+    PRINT f"Range({self.lo}..{self.hi})"
+  end
+end
+
+-- ============================================================
+-- CURVE (quadratic / cubic Bezier evaluation)
+-- ============================================================
+
+Class Curve
+  var points = nil
+  var count  = 0
+
+  func init()
+    self.points = Array()
+    self.count  = 0
+  end
+
+  func addPoint(px, py)
+    push(self.points, {x=px, y=py})
+    self.count += 1
+    return self
+  end
+
+  func evaluateQuadratic(t)
+    if self.count < 3 then return {x=0, y=0} end
+    var p0 = self.points[1]
+    var p1 = self.points[2]
+    var p2 = self.points[3]
+    var nt = 1 - t
+    var x  = nt * nt * p0.x + 2 * nt * t * p1.x + t * t * p2.x
+    var y  = nt * nt * p0.y + 2 * nt * t * p1.y + t * t * p2.y
+    return {x=x, y=y}
+  end
+
+  func evaluateCubic(t)
+    if self.count < 4 then return {x=0, y=0} end
+    var p0  = self.points[1]
+    var p1  = self.points[2]
+    var p2  = self.points[3]
+    var p3  = self.points[4]
+    var nt  = 1 - t
+    var nt2 = nt * nt
+    var t2  = t * t
+    var x   = nt2*nt*p0.x + 3*nt2*t*p1.x + 3*nt*t2*p2.x + t2*t*p3.x
+    var y   = nt2*nt*p0.y + 3*nt2*t*p1.y + 3*nt*t2*p2.y + t2*t*p3.y
+    return {x=x, y=y}
+  end
+
+  func evaluate(t)
+    if self.count >= 4 then return self:evaluateCubic(t) end
+    if self.count >= 3 then return self:evaluateQuadratic(t) end
+    if self.count == 2 then
+      var p0 = self.points[1]
+      var p1 = self.points[2]
+      return {x = p0.x + (p1.x - p0.x) * t,
+              y = p0.y + (p1.y - p0.y) * t}
+    end
+    if self.count == 1 then return {x=self.points[1].x, y=self.points[1].y} end
+    return {x=0, y=0}
+  end
+
+  func length(samples)
+    if self.count < 2 then return 0 end
+    var n    = samples ?? 16
+    var acc  = 0.0
+    var prev = self:evaluate(0)
+    FOR i = 1, n DO
+      var t   = i / n
+      var pt  = self:evaluate(t)
+      var dx  = pt.x - prev.x
+      var dy  = pt.y - prev.y
+      acc    += sqrt(dx * dx + dy * dy)
+      prev    = pt
+    END
+    return acc
+  end
+
+  func sample(count)
+    var pts = Array()
+    var n   = count ?? 16
+    FOR i = 1, n DO
+      push(pts, self:evaluate((i - 1) / (n - 1)))
+    END
+    return pts
+  end
+
+  func dump()
+    PRINT f"Curve: {self.count} control points"
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST -- Run: ./lua++ src/libraries/math/vector.lpp
+-- ============================================================
+
+PRINT "=== Vector Math Island Test (Part 16) ==="
+PRINT ""
+
+var passed = 0
+var failed = 0
+
+func check(label, cond)
+  if cond then
+    PRINT f"  [PASS] {label}"
+    passed += 1
+  else
+    PRINT f"  [FAIL] {label}"
+    failed += 1
+  end
+end
+
+func approx(a, b)
+  var d = a - b
+  if d < 0 then d = -d end
+  return d < 0.001
+end
+
+-- Test 1: Math helpers
+PRINT "-- Math Helpers --"
+check("v_clamp lo",        approx(v_clamp(-5, 0, 10), 0))
+check("v_clamp hi",        approx(v_clamp(15, 0, 10), 10))
+check("v_clamp mid",       approx(v_clamp(5, 0, 10), 5))
+check("v_lerp 0.5",        approx(v_lerp(0, 10, 0.5), 5))
+check("v_lerp 0",          approx(v_lerp(0, 10, 0), 0))
+check("v_lerp 1",          approx(v_lerp(0, 10, 1), 10))
+check("v_sign pos",        v_sign(5) == 1)
+check("v_sign neg",        v_sign(-3) == -1)
+check("v_sign zero",       v_sign(0) == 0)
+check("v_smoothstep 0.5",  v_smoothstep(0, 1, 0.5) > 0.4 and v_smoothstep(0, 1, 0.5) < 0.6)
+check("v_map",             approx(v_map(5, 0, 10, 0, 100), 50))
+check("v_powi base",       approx(v_powi(2, 8), 256))
+check("v_atan2 right",     approx(v_atan2(0, 1), 0))
+check("v_atan2 up",        approx(v_atan2(1, 0), V_HALF_PI))
+check("v_atan2 left",      approx(abs(v_atan2(0, -1)), V_PI))
+check("v_wrap_angle",      abs(v_wrap_angle(V_TAU + 0.5)) < V_PI + 0.01)
+
+-- Test 2: Vec2 basic
+PRINT ""
+PRINT "-- Vec2 --"
+var v1 = Vec2()
+v1:init(3, 4)
+check("Vec2 init",         v1.x == 3 and v1.y == 4)
+check("Vec2 length",       approx(v1:length(), 5))
+check("Vec2 lengthSq",     approx(v1:lengthSq(), 25))
+
+var v2 = Vec2()
+v2:init(1, 2)
+var va = v1:add(v2)
+check("Vec2 add",          va.x == 4 and va.y == 6)
+var vs = v1:sub(v2)
+check("Vec2 sub",          vs.x == 2 and vs.y == 2)
+var vsc = v1:scale(2)
+check("Vec2 scale",        vsc.x == 6 and vsc.y == 8)
+
+var vn = v1:normalize()
+check("Vec2 norm length",  approx(vn:length(), 1))
+check("Vec2 norm x",       approx(vn.x, 0.6))
+check("Vec2 norm y",       approx(vn.y, 0.8))
+
+check("Vec2 dot",          approx(v1:dot(v2), 11))
+check("Vec2 cross",        approx(v1:cross(v2), 3*2 - 4*1))
+check("Vec2 distanceTo",   approx(v1:distanceTo(v2), sqrt(4 + 4)))
+
+-- Test 3: Vec2 rotation
+PRINT ""
+PRINT "-- Vec2 Rotation --"
+var vr = Vec2()
+vr:init(1, 0)
+var vrot = vr:rotate(V_HALF_PI)
+check("Vec2 rotate 90° x", approx(vrot.x, 0))
+check("Vec2 rotate 90° y", approx(vrot.y, 1))
+
+var vperp = vr:perp()
+check("Vec2 perp",         approx(vperp.x, 0) and approx(vperp.y, 1))
+
+var vangle = vr:angle()
+check("Vec2 angle=0",      approx(vangle, 0))
+
+var vfa = Vec2.fromAngle(V_HALF_PI)
+check("Vec2.fromAngle",    approx(vfa.x, 0) and approx(vfa.y, 1))
+
+-- Test 4: Vec2 lerp / moveToward
+var ml_a = Vec2()
+ml_a:init(0, 0)
+var ml_b = Vec2()
+ml_b:init(10, 0)
+var ml_r = ml_a:lerp(ml_b, 0.5)
+check("Vec2 lerp",         approx(ml_r.x, 5))
+
+var mt = ml_a:moveToward(ml_b, 3)
+check("Vec2 moveToward",   approx(mt.x, 3))
+
+-- Test 5: Vec2 static constructors
+var _z = Vec2.zero()
+var _o = Vec2.one()
+var _u = Vec2.up()
+var _r = Vec2.right()
+check("Vec2.zero",         _z:isZero())
+check("Vec2.one",          _o.x == 1)
+check("Vec2.up",           _u.y == 1)
+check("Vec2.right",        _r.x == 1)
+
+-- Test 6: Vec2 reflect / project
+var vref_n = Vec2()
+vref_n:init(0, 1)
+var vref_v = Vec2()
+vref_v:init(1, -1)
+var vref = vref_v:reflect(vref_n)
+check("Vec2 reflect y",    approx(vref.y, 1))
+
+-- Test 7: Vec3
+PRINT ""
+PRINT "-- Vec3 --"
+var u1 = Vec3()
+u1:init(1, 2, 3)
+var u2 = Vec3()
+u2:init(4, 5, 6)
+check("Vec3 init",         u1.x==1 and u1.y==2 and u1.z==3)
+check("Vec3 length",       approx(u1:length(), sqrt(14)))
+check("Vec3 dot",          approx(u1:dot(u2), 32))
+
+var ucross = u1:cross(u2)
+check("Vec3 cross x",      approx(ucross.x, -3))
+check("Vec3 cross y",      approx(ucross.y,  6))
+check("Vec3 cross z",      approx(ucross.z, -3))
+
+var un = u1:normalize()
+check("Vec3 norm length",  approx(un:length(), 1))
+
+var ua = u1:add(u2)
+check("Vec3 add",          ua.z == 9)
+
+var ul = u1:lerp(u2, 0.5)
+check("Vec3 lerp",         approx(ul.x, 2.5))
+
+var udist = u1:distanceTo(u2)
+check("Vec3 distanceTo",   approx(udist, sqrt(27)))
+
+var _v3z = Vec3.zero()
+var _v3u = Vec3.up()
+check("Vec3.zero isZero",  _v3z:isZero())
+check("Vec3.up y=1",       _v3u.y == 1)
+
+-- Test 8: Vec4
+PRINT ""
+PRINT "-- Vec4 --"
+var w1 = Vec4()
+w1:init(1, 2, 3, 4)
+check("Vec4 init",         w1.w == 4)
+check("Vec4 dot",          approx(w1:dot(w1), 30))
+var w2 = w1:normalize()
+check("Vec4 norm",         approx(w2:length(), 1))
+var w3 = w1:lerp(w1:clone(), 0)
+check("Vec4 lerp t=0",     approx(w3.x, 1))
+
+-- Test 9: Mat2
+PRINT ""
+PRINT "-- Mat2 --"
+var m2_id = Mat2.identity()
+check("Mat2 identity m11", m2_id.m11 == 1)
+check("Mat2 identity m12", m2_id.m12 == 0)
+check("Mat2 det identity", approx(m2_id:determinant(), 1))
+
+var m2_r = Mat2.rotation(V_HALF_PI)
+check("Mat2 rotation m11", approx(m2_r.m11, 0))
+check("Mat2 rotation m12", approx(m2_r.m12, -1))
+
+var v2_in = Vec2()
+v2_in:init(1, 0)
+var v2_out = m2_r:mulVec2(v2_in)
+check("Mat2 mulVec2 x",    approx(v2_out.x, 0))
+check("Mat2 mulVec2 y",    approx(v2_out.y, 1))
+
+var m2_inv = m2_r:inverse()
+var v2_inv = m2_inv:mulVec2(v2_out)
+check("Mat2 inverse",      approx(v2_inv.x, 1))
+
+var m2_t = m2_r:transpose()
+check("Mat2 transpose",    approx(m2_t.m12, m2_r.m21))
+
+-- Test 10: Mat3
+PRINT ""
+PRINT "-- Mat3 --"
+var m3_id = Mat3.identity()
+check("Mat3 identity",     m3_id.m11 == 1 and m3_id.m33 == 1)
+check("Mat3 det identity", approx(m3_id:determinant(), 1))
+
+var m3_t = Mat3.translation(5, 10)
+var tv2 = Vec2()
+tv2:init(0, 0)
+var tv2_out = m3_t:mulVec2(tv2)
+check("Mat3 translation x", approx(tv2_out.x, 5))
+check("Mat3 translation y", approx(tv2_out.y, 10))
+
+var m3_r = Mat3.rotation2D(V_HALF_PI)
+var rv2  = Vec2()
+rv2:init(1, 0)
+var rv2_out = m3_r:mulVec2(rv2)
+check("Mat3 rotation x",   approx(rv2_out.x, 0))
+check("Mat3 rotation y",   approx(rv2_out.y, 1))
+
+var m3_mul = m3_t:mul(m3_r)
+check("Mat3 mul not nil",  m3_mul ~= nil)
+
+var m3_tp = m3_id:transpose()
+check("Mat3 transpose",    m3_tp.m11 == 1)
+
+-- Test 11: Transform2D
+PRINT ""
+PRINT "-- Transform2D --"
+var tf = Transform2D()
+tf:init(10, 20, 0, 1, 1)
+check("TF pos",            tf.pos_x == 10 and tf.pos_y == 20)
+check("TF rot",            tf.rot == 0)
+
+tf:translate(5, 5)
+check("TF translate",      tf.pos_x == 15 and tf.pos_y == 25)
+
+tf:rotateBy(V_HALF_PI)
+check("TF rotateBy",       approx(tf.rot, V_HALF_PI))
+
+var tpt = tf:transformPoint(1, 0)
+check("TF transformPoint", approx(tpt.x, 15) and approx(tpt.y, 26))
+
+var fwd = tf:getForward()
+check("TF forward x~0",    approx(fwd.x, 0))
+check("TF forward y~1",    approx(fwd.y, 1))
+
+var tf2 = Transform2D()
+tf2:init(20, 30, 0, 2, 2)
+var tf_lerp = tf:lerp(tf2, 0)
+check("TF lerp t=0 px",    approx(tf_lerp.pos_x, tf.pos_x))
+
+var tf_mat = tf:toMatrix()
+check("TF toMatrix",       tf_mat ~= nil)
+
+-- Test 12: Rect
+PRINT ""
+PRINT "-- Rect --"
+var rc1 = Rect()
+rc1:init(10, 10, 100, 50)
+check("Rect init",         rc1.w == 100)
+check("Rect right",        rc1:right() == 110)
+check("Rect bottom",       rc1:bottom() == 60)
+check("Rect centerX",      rc1:centerX() == 60)
+check("Rect area",         approx(rc1:area(), 5000))
+check("Rect contains",     rc1:contains(50, 30))
+check("Rect not contains", rc1:contains(200, 30) == false)
+
+var rc2 = Rect()
+rc2:init(80, 10, 100, 50)
+check("Rect intersects",   rc1:intersects(rc2))
+
+var rc3 = Rect()
+rc3:init(200, 200, 100, 50)
+check("Rect no intersect", rc1:intersects(rc3) == false)
+
+var ri = rc1:intersection(rc2)
+check("Rect intersection", ri ~= nil and ri.w > 0)
+
+var ru = rc1:union(rc2)
+check("Rect union w",      ru.w > rc1.w)
+
+var re = rc1:expand(5)
+check("Rect expand",       re.w == 110)
+
+var rc_small = Rect()
+rc_small:init(20, 20, 30, 20)
+check("containsRect yes",  rc1:containsRect(rc_small))
+check("containsRect no",   rc1:containsRect(rc2) == false)
+
+-- Test 13: Color
+PRINT ""
+PRINT "-- Color --"
+var red = Color.red()
+check("Color.red r",       red.r == 1 and red.g == 0)
+var blue = Color.blue()
+var mixed = red:lerp(blue, 0.5)
+check("Color lerp r",      approx(mixed.r, 0.5))
+check("Color lerp b",      approx(mixed.b, 0.5))
+
+var rgba8 = red:toRGBA8()
+check("Color toRGBA8 r",   rgba8.r == 255)
+check("Color toRGBA8 g",   rgba8.g == 0)
+
+var from8 = Color.fromRGBA8(128, 64, 32, 255)
+check("Color fromRGBA8",   approx(from8.r, 128 / 255.0))
+
+var wa = red:withAlpha(0.5)
+check("Color withAlpha",   approx(wa.a, 0.5))
+
+-- Test 14: Range
+PRINT ""
+PRINT "-- Range --"
+var rng = Range()
+rng:init(5, 15)
+check("Range contains in",  rng:contains(10))
+check("Range contains out", rng:contains(20) == false)
+check("Range clamp lo",     approx(rng:clamp(0), 5))
+check("Range clamp hi",     approx(rng:clamp(20), 15))
+check("Range normalize",    approx(rng:normalize(10), 0.5))
+check("Range lerp 0.5",     approx(rng:lerp(0.5), 10))
+check("Range span",         approx(rng:span(), 10))
+check("Range center",       approx(rng:center(), 10))
+
+var rng2 = Range()
+rng2:init(12, 20)
+check("Range overlaps",     rng:overlaps(rng2))
+
+var rng3 = Range()
+rng3:init(0, 4)
+check("Range no overlap",   rng:overlaps(rng3) == false)
+
+var target_rng = Range()
+target_rng:init(100, 200)
+check("Range map",          approx(rng:map(10, target_rng), 150))
+
+-- Test 15: Curve
+PRINT ""
+PRINT "-- Curve --"
+var crv = Curve()
+crv:init()
+crv:addPoint(0, 0)
+crv:addPoint(5, 10)
+crv:addPoint(10, 0)
+
+var cp0 = crv:evaluate(0)
+check("Curve eval t=0",     approx(cp0.x, 0) and approx(cp0.y, 0))
+
+var cp1 = crv:evaluate(1)
+check("Curve eval t=1",     approx(cp1.x, 10) and approx(cp1.y, 0))
+
+var cpm = crv:evaluate(0.5)
+check("Curve eval t=0.5 y", cpm.y > 3)
+
+var clen = crv:length(20)
+check("Curve length > 0",   clen > 0)
+
+var cpoints = crv:sample(5)
+check("Curve sample count", len(cpoints) == 5)
+
+-- Cubic Bezier
+var crv2 = Curve()
+crv2:init()
+crv2:addPoint(0, 0)
+crv2:addPoint(2, 8)
+crv2:addPoint(8, 8)
+crv2:addPoint(10, 0)
+var cub = crv2:evaluateCubic(0.5)
+check("Cubic Bezier not nil", cub.x > 0)
+
+-- Test 16: Vec2 clampLength / equals
+PRINT ""
+PRINT "-- Vec2 Advanced --"
+var vc = Vec2()
+vc:init(10, 0)
+var vcl = vc:clampLength(5)
+check("clampLength",        approx(vcl:length(), 5))
+
+var veq1 = Vec2()
+veq1:init(1, 2)
+var veq2 = Vec2()
+veq2:init(1, 2)
+check("Vec2 equals",        veq1:equals(veq2))
+
+var veq3 = Vec2()
+veq3:init(1.1, 2)
+check("Vec2 not equals",    veq1:equals(veq3) == false)
+
+-- Test 17: Vec3 cross product properties
+PRINT ""
+PRINT "-- Vec3 Cross --"
+var ax = Vec3.right()
+var ay = Vec3.up()
+var az = ax:cross(ay)
+check("right x up = z+1",  approx(az.z, 1))
+
+var _v3fwd = Vec3.forward()
+var up_fwd = ay:cross(_v3fwd)
+check("up x forward",       approx(up_fwd.x, 1))
+
+-- Test 18: Mat2 scale + mul
+PRINT ""
+PRINT "-- Mat2 Operations --"
+var ms = Mat2.scaling(2, 3)
+var mv_in = Vec2()
+mv_in:init(1, 1)
+var mv_out = ms:mulVec2(mv_in)
+check("Mat2 scale 2,3 x",   approx(mv_out.x, 2))
+check("Mat2 scale 2,3 y",   approx(mv_out.y, 3))
+
+var m2a = Mat2.rotation(0.1)
+var m2b = Mat2.rotation(-0.1)
+var m2c = m2a:mul(m2b)
+check("Mat2 mul ~identity", approx(m2c.m11, 1) and approx(m2c.m12, 0))
+
+-- Final summary
+PRINT ""
+PRINT f"Results: {passed} passed, {failed} failed"
+if failed == 0 then
+  PRINT "All vector math tests passed!"
+else
+  PRINT f"WARNING: {failed} test(s) failed"
+end

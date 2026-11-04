@@ -1,0 +1,386 @@
+-- Lua++ Physics World Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 06 -- physics/world.lpp
+--
+-- Physics World -- integrates all physics systems:
+-- body management, collision resolution, constraints
+
+-- ============================================================
+-- COLLISION PAIR -- result from broad phase
+-- ============================================================
+
+Class CollisionPair
+    var bodyA   = nil
+    var bodyB   = nil
+    var contact = nil
+    var active  = false
+
+    func init(a, b)
+        self.bodyA  = a
+        self.bodyB  = b
+        self.active = false
+    end
+end
+
+-- ============================================================
+-- PHYSICS WORLD -- main simulation
+-- ============================================================
+
+Class PhysicsWorld
+    var bodies      = nil
+    var constraints = nil
+    var springs     = nil
+    var triggers    = nil
+    var forces      = nil
+    var gravity     = nil
+    var substeps    = 4
+    var iterations  = 8      -- constraint solver iterations
+    var sleeping    = true   -- enable body sleeping
+    var debug       = false
+    var contactList = nil
+    var onCollision = nil    -- callback(bodyA, bodyB, contact)
+    var onTrigger   = nil    -- callback(body, trigger)
+    var bounds      = nil    -- world bounds (optional)
+
+    func init(gravX, gravY)
+        self.bodies      = ArrayList()
+        self.constraints = ArrayList()
+        self.springs     = ArrayList()
+        self.triggers    = ArrayList()
+        self.forces      = ArrayList()
+        self.contactList = ArrayList()
+        self.gravity     = GravityField()
+        self.gravity.init(gravX ?? 0, gravY ?? 980)
+    end
+
+    -- Body management
+    func addBody(body)
+        self.bodies.push(body)
+        return body
+    end
+
+    func removeBody(body)
+        self.bodies.remove(body)
+        return self
+    end
+
+    func createBody(x, y, mass)
+        var body = RigidBody()
+        body.init(x, y, mass)
+        self.bodies.push(body)
+        return body
+    end
+
+    func createStaticBody(x, y)
+        var body = RigidBody()
+        body.init(x, y, 0)
+        body.setStatic()
+        self.bodies.push(body)
+        return body
+    end
+
+    -- Constraint management
+    func addSpring(a, b, rest, k, d)
+        var s = Spring()
+        s.init(a, b, rest, k, d)
+        self.springs.push(s)
+        return s
+    end
+
+    func addDistanceConstraint(a, b, dist, stiff)
+        var c = DistanceConstraint()
+        c.init(a, b, dist, stiff)
+        self.constraints.push(c)
+        return c
+    end
+
+    func addTrigger(x, y, radius)
+        var t = Trigger()
+        t.init(x, y)
+        t.setCircle(radius ?? 50)
+        self.triggers.push(t)
+        return t
+    end
+
+    func addForce(force)
+        self.forces.push(force)
+        return self
+    end
+
+    -- Apply all external forces
+    func applyForces()
+        FOR i = 1, self.bodies.size DO
+            var body = self.bodies.get(i)
+            IF body.isStatic or not body.isActive or body.isSleeping THEN
+                -- do not continue
+            ELSE
+                -- gravity
+                self.gravity.applyTo(body)
+                -- custom forces
+                FOR j = 1, self.forces.size DO
+                    self.forces.get(j).applyTo(body)
+                END
+            END
+        END
+    end
+
+    -- Integrate all bodies
+    func integrateAll(dt)
+        FOR i = 1, self.bodies.size DO
+            var body = self.bodies.get(i)
+            body.integrate(dt, 0, 0)  -- gravity applied separately
+        END
+    end
+
+    -- Solve springs
+    func solveSprings()
+        FOR i = 1, self.springs.size DO
+            var s = self.springs.get(i)
+            IF not s.isBroken() THEN s.update() END
+        END
+        -- remove broken springs
+        self.springs = self.springs.filter(func(s) return not s.isBroken() end)
+    end
+
+    -- Solve position constraints
+    func solveConstraints()
+        FOR iter = 1, self.iterations DO
+            FOR i = 1, self.constraints.size DO
+                self.constraints.get(i).solve()
+            END
+        END
+    end
+
+    -- Narrow phase collision detection and resolution
+    func detectAndResolve()
+        self.contactList.clear()
+        var bodies = self.bodies
+
+        FOR i = 1, bodies.size DO
+            FOR j = i + 1, bodies.size DO
+                var a = bodies.get(i)
+                var b = bodies.get(j)
+
+                IF not a.isActive or not b.isActive THEN
+                    -- skip inactive
+                ELSEIF a.isSleeping and b.isSleeping THEN
+                    -- both sleeping, skip
+                ELSE
+                    -- Simple circle-circle test using body position + default radius
+                    var ra = a.collisionRadius ?? 20
+                    var rb = b.collisionRadius ?? 20
+                    var contact = CollisionDetector.circleCircle(
+                        a.x, a.y, ra,
+                        b.x, b.y, rb
+                    )
+
+                    IF contact != nil THEN
+                        contact.bodyA = a
+                        contact.bodyB = b
+                        self.contactList.push(contact)
+                        self.resolveContact(contact)
+                        IF self.onCollision != nil THEN
+                            self.onCollision(a, b, contact)
+                        END
+                        a.wake()
+                        b.wake()
+                    END
+                END
+            END
+        END
+    end
+
+    -- Resolve a single contact
+    func resolveContact(contact)
+        var a = contact.bodyA
+        var b = contact.bodyB
+        IF a == nil or b == nil THEN return END
+
+        -- Position correction (prevent sinking)
+        var totalInvMass = a.invMass + b.invMass
+        IF totalInvMass < 0.0001 THEN return END
+
+        var slop       = 0.01
+        var percent    = 0.4
+        var correction = max(contact.depth - slop, 0) / totalInvMass * percent
+
+        IF not a.isStatic THEN
+            a.x = a.x - contact.normalX * correction * a.invMass
+            a.y = a.y - contact.normalY * correction * a.invMass
+        END
+        IF not b.isStatic THEN
+            b.x = b.x + contact.normalX * correction * b.invMass
+            b.y = b.y + contact.normalY * correction * b.invMass
+        END
+
+        -- Velocity resolution
+        var relVx = b.vx - a.vx
+        var relVy = b.vy - a.vy
+        var relVn = relVx * contact.normalX + relVy * contact.normalY
+
+        IF relVn > 0 THEN return END  -- separating
+
+        var e   = contact.restitution ?? 0.2
+        var j   = -(1 + e) * relVn / totalInvMass
+
+        IF not a.isStatic THEN
+            a.vx = a.vx - contact.normalX * j * a.invMass
+            a.vy = a.vy - contact.normalY * j * a.invMass
+        END
+        IF not b.isStatic THEN
+            b.vx = b.vx + contact.normalX * j * b.invMass
+            b.vy = b.vy + contact.normalY * j * b.invMass
+        END
+
+        -- Friction
+        var mu  = contact.friction ?? 0.3
+        var tx  = relVx - relVn * contact.normalX
+        var ty  = relVy - relVn * contact.normalY
+        var tlen = sqrt(tx * tx + ty * ty)
+        IF tlen > 0.001 THEN
+            tx = tx / tlen
+            ty = ty / tlen
+            var jt = -(relVx * tx + relVy * ty) / totalInvMass
+            IF abs(jt) < j * mu THEN
+                var ftx = jt * tx
+                var fty = jt * ty
+                IF not a.isStatic THEN
+                    a.vx = a.vx - ftx * a.invMass
+                    a.vy = a.vy - fty * a.invMass
+                END
+                IF not b.isStatic THEN
+                    b.vx = b.vx + ftx * b.invMass
+                    b.vy = b.vy + fty * b.invMass
+                END
+            END
+        END
+    end
+
+    -- Check triggers
+    func checkTriggers()
+        FOR ti = 1, self.triggers.size DO
+            var trigger = self.triggers.get(ti)
+            FOR bi = 1, self.bodies.size DO
+                trigger.checkBody(self.bodies.get(bi))
+            END
+        END
+    end
+
+    -- Enforce world bounds
+    func enforceBounds()
+        IF self.bounds == nil THEN return END
+        FOR i = 1, self.bodies.size DO
+            var body = self.bodies.get(i)
+            IF body.isStatic THEN
+                -- skip
+            ELSE
+                var r = body.collisionRadius ?? 10
+                IF body.x - r < self.bounds.x THEN
+                    body.x  = self.bounds.x + r
+                    body.vx = abs(body.vx) * (body.material != nil ? body.material.restitution : 0.3)
+                END
+                IF body.x + r > self.bounds.x + self.bounds.width THEN
+                    body.x  = self.bounds.x + self.bounds.width - r
+                    body.vx = -abs(body.vx) * (body.material != nil ? body.material.restitution : 0.3)
+                END
+                IF body.y - r < self.bounds.y THEN
+                    body.y  = self.bounds.y + r
+                    body.vy = abs(body.vy) * (body.material != nil ? body.material.restitution : 0.3)
+                END
+                IF body.y + r > self.bounds.y + self.bounds.height THEN
+                    body.y  = self.bounds.y + self.bounds.height - r
+                    body.vy = -abs(body.vy) * (body.material != nil ? body.material.restitution : 0.3)
+                END
+            END
+        END
+    end
+
+    -- Main update function
+    func update(dt)
+        var subDt = dt / self.substeps
+        FOR step = 1, self.substeps DO
+            self.applyForces()
+            self.solveSprings()
+            self.integrateAll(subDt)
+            self.detectAndResolve()
+            self.solveConstraints()
+            self.enforceBounds()
+        END
+        self.checkTriggers()
+    end
+
+    -- Utility queries
+    func bodyCount()     return self.bodies.size    end
+    func contactCount()  return self.contactList.size end
+    func springCount()   return self.springs.size   end
+
+    func queryCircle(cx, cy, r)
+        var result = ArrayList()
+        FOR i = 1, self.bodies.size DO
+            var body = self.bodies.get(i)
+            var dx   = body.x - cx
+            var dy   = body.y - cy
+            IF dx * dx + dy * dy <= r * r THEN
+                result.push(body)
+            END
+        END
+        return result
+    end
+
+    func queryRect(rx, ry, rw, rh)
+        var result = ArrayList()
+        FOR i = 1, self.bodies.size DO
+            var body = self.bodies.get(i)
+            IF body.x >= rx and body.x <= rx + rw and
+               body.y >= ry and body.y <= ry + rh THEN
+                result.push(body)
+            END
+        END
+        return result
+    end
+
+    func closestBody(wx, wy)
+        var closest = nil
+        var minDist = 1e9
+        FOR i = 1, self.bodies.size DO
+            var body = self.bodies.get(i)
+            var dx   = body.x - wx
+            var dy   = body.y - wy
+            var dist = sqrt(dx * dx + dy * dy)
+            IF dist < minDist THEN
+                minDist = dist
+                closest = body
+            END
+        END
+        return closest
+    end
+
+    func setBounds(x, y, w, h)
+        self.bounds = Rect()
+        self.bounds.x = x  self.bounds.y = y
+        self.bounds.width = w  self.bounds.height = h
+        return self
+    end
+
+    func setGravity(gx, gy)
+        self.gravity.gx = gx
+        self.gravity.gy = gy
+        return self
+    end
+
+    func setSubsteps(n)  self.substeps  = n  return self end
+    func setIterations(n) self.iterations = n return self end
+
+    func totalKineticEnergy()
+        var total = 0
+        FOR i = 1, self.bodies.size DO
+            total = total + self.bodies.get(i).kineticEnergy()
+        END
+        return total
+    end
+
+    func toString()
+        return f"PhysicsWorld(bodies={self.bodyCount()} contacts={self.contactCount()})"
+    end
+end

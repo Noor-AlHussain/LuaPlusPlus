@@ -1,0 +1,469 @@
+-- Lua++ Collision Detection Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 06 -- physics/collision.lpp
+--
+-- Broad phase + Narrow phase collision detection:
+-- Circle-Circle, Circle-Box, Box-Box, AABB, SAT,
+-- Raycasting, point tests, overlap queries
+
+-- ============================================================
+-- CONTACT -- collision contact information
+-- ============================================================
+
+Class Contact
+    var bodyA      = nil
+    var bodyB      = nil
+    var normalX    = 0       -- collision normal (A to B)
+    var normalY    = 0
+    var depth      = 0       -- penetration depth
+    var contactX   = 0       -- contact point world position
+    var contactY   = 0
+    var restitution = 0
+    var friction    = 0
+    var valid       = false
+
+    func init(a, b)
+        self.bodyA = a
+        self.bodyB = b
+        self.valid = false
+    end
+
+    func set(nx, ny, depth, cx, cy)
+        self.normalX  = nx
+        self.normalY  = ny
+        self.depth    = depth
+        self.contactX = cx
+        self.contactY = cy
+        self.valid    = true
+        -- combine material properties
+        IF self.bodyA != nil and self.bodyA.material != nil and
+           self.bodyB != nil and self.bodyB.material != nil THEN
+            self.restitution = min(
+                self.bodyA.material.restitution,
+                self.bodyB.material.restitution
+            )
+            self.friction = sqrt(
+                self.bodyA.material.friction *
+                self.bodyB.material.friction
+            )
+        END
+    end
+
+    func flipNormal()
+        self.normalX = -self.normalX
+        self.normalY = -self.normalY
+    end
+
+    func toString()
+        return f"Contact(n={self.normalX},{self.normalY} d={self.depth})"
+    end
+end
+
+-- ============================================================
+-- COLLISION DETECTION -- narrow phase tests
+-- ============================================================
+
+Class CollisionDetector
+    -- Circle vs Circle
+    static func circleCircle(ax, ay, ar, bx, by, br)
+        var dx    = bx - ax
+        var dy    = by - ay
+        var dist2 = dx * dx + dy * dy
+        var radSum = ar + br
+        IF dist2 >= radSum * radSum THEN
+            return nil
+        END
+        var dist   = sqrt(dist2)
+        var c      = Contact()
+        c.valid    = true
+        c.depth    = radSum - dist
+        IF dist < 0.0001 THEN
+            c.normalX = 0
+            c.normalY = 1
+        ELSE
+            c.normalX = dx / dist
+            c.normalY = dy / dist
+        END
+        c.contactX = ax + c.normalX * ar
+        c.contactY = ay + c.normalY * ar
+        return c
+    end
+
+    -- Circle vs AABB box
+    static func circleBox(cx, cy, cr, bx, by, bw, bh)
+        var halfW = bw / 2
+        var halfH = bh / 2
+        var bcx   = bx + halfW
+        var bcy   = by + halfH
+        -- clamp circle center to box
+        var nearX = max(bx, min(cx, bx + bw))
+        var nearY = max(by, min(cy, by + bh))
+        var dx    = cx - nearX
+        var dy    = cy - nearY
+        var dist2 = dx * dx + dy * dy
+        IF dist2 >= cr * cr THEN return nil END
+        var dist  = sqrt(dist2)
+        var c     = Contact()
+        c.valid   = true
+        IF dist < 0.0001 THEN
+            -- circle center inside box -- push out nearest face
+            var overlapX = halfW - abs(cx - bcx)
+            var overlapY = halfH - abs(cy - bcy)
+            IF overlapX < overlapY THEN
+                c.depth   = overlapX + cr
+                c.normalX = IF cx < bcx THEN -1 ELSE 1 END
+                c.normalY = 0
+            ELSE
+                c.depth   = overlapY + cr
+                c.normalX = 0
+                c.normalY = IF cy < bcy THEN -1 ELSE 1 END
+            END
+        ELSE
+            c.depth   = cr - dist
+            c.normalX = dx / dist
+            c.normalY = dy / dist
+        END
+        c.contactX = nearX
+        c.contactY = nearY
+        return c
+    end
+
+    -- AABB vs AABB
+    static func boxBox(ax, ay, aw, ah, bx, by, bw, bh)
+        var aRight  = ax + aw
+        var aBottom = ay + ah
+        var bRight  = bx + bw
+        var bBottom = by + bh
+        -- check overlap
+        IF ax >= bRight  or bx >= aRight  THEN return nil END
+        IF ay >= bBottom or by >= aBottom THEN return nil END
+        -- find penetration axes
+        var overlapX = min(aRight, bRight)   - max(ax, bx)
+        var overlapY = min(aBottom, bBottom) - max(ay, by)
+        var c = Contact()
+        c.valid = true
+        IF overlapX < overlapY THEN
+            c.depth = overlapX
+            var acx = ax + aw / 2
+            var bcx = bx + bw / 2
+            c.normalX = IF acx < bcx THEN -1 ELSE 1 END
+            c.normalY = 0
+        ELSE
+            c.depth = overlapY
+            var acy = ay + ah / 2
+            var bcy = by + bh / 2
+            c.normalX = 0
+            c.normalY = IF acy < bcy THEN -1 ELSE 1 END
+        END
+        c.contactX = max(ax, bx) + overlapX / 2
+        c.contactY = max(ay, by) + overlapY / 2
+        return c
+    end
+
+    -- Point in circle
+    static func pointInCircle(px, py, cx, cy, r)
+        var dx = px - cx
+        var dy = py - cy
+        return dx * dx + dy * dy <= r * r
+    end
+
+    -- Point in AABB
+    static func pointInBox(px, py, bx, by, bw, bh)
+        return px >= bx and px <= bx + bw and
+               py >= by and py <= by + bh
+    end
+
+    -- AABB overlap test (no contact info)
+    static func aabbOverlap(ax, ay, aw, ah, bx, by, bw, bh)
+        return ax < bx + bw and ax + aw > bx and
+               ay < by + bh and ay + ah > by
+    end
+
+    -- Segment vs Circle intersection
+    static func segmentCircle(sx, sy, ex, ey, cx, cy, r)
+        var dx = ex - sx
+        var dy = ey - sy
+        var fx = sx - cx
+        var fy = sy - cy
+        var a  = dx * dx + dy * dy
+        var b  = 2 * (fx * dx + fy * dy)
+        var c  = fx * fx + fy * fy - r * r
+        var disc = b * b - 4 * a * c
+        IF disc < 0 THEN return nil END
+        disc      = sqrt(disc)
+        var t1    = (-b - disc) / (2 * a)
+        var t2    = (-b + disc) / (2 * a)
+        IF t1 >= 0 and t1 <= 1 THEN return t1 END
+        IF t2 >= 0 and t2 <= 1 THEN return t2 END
+        return nil
+    end
+
+    -- Segment vs AABB intersection (slab method)
+    static func segmentBox(sx, sy, ex, ey, bx, by, bw, bh)
+        var dx  = ex - sx
+        var dy  = ey - sy
+        var tmin = 0
+        var tmax = 1
+        -- X slab
+        IF abs(dx) < 0.0001 THEN
+            IF sx < bx or sx > bx + bw THEN return nil END
+        ELSE
+            var tx1 = (bx - sx) / dx
+            var tx2 = (bx + bw - sx) / dx
+            IF tx1 > tx2 THEN var tmp=tx1 tx1=tx2 tx2=tmp END
+            tmin = max(tmin, tx1)
+            tmax = min(tmax, tx2)
+            IF tmin > tmax THEN return nil END
+        END
+        -- Y slab
+        IF abs(dy) < 0.0001 THEN
+            IF sy < by or sy > by + bh THEN return nil END
+        ELSE
+            var ty1 = (by - sy) / dy
+            var ty2 = (by + bh - sy) / dy
+            IF ty1 > ty2 THEN var tmp=ty1 ty1=ty2 ty2=tmp END
+            tmin = max(tmin, ty1)
+            tmax = min(tmax, ty2)
+            IF tmin > tmax THEN return nil END
+        END
+        return tmin
+    end
+
+    -- Closest point on segment to point
+    static func closestPointOnSegment(px, py, ax, ay, bx, by)
+        var dx = bx - ax
+        var dy = by - ay
+        var len2 = dx * dx + dy * dy
+        IF len2 < 0.0001 THEN
+            var r = Vec2()
+            r.x = ax  r.y = ay
+            return r
+        END
+        var t = ((px - ax) * dx + (py - ay) * dy) / len2
+        t = MathUtils.clamp(t, 0, 1)
+        var r = Vec2()
+        r.x = ax + t * dx
+        r.y = ay + t * dy
+        return r
+    end
+end
+
+-- ============================================================
+-- RAYCAST -- ray vs shapes
+-- ============================================================
+
+Class RayHit
+    var hit      = false
+    var t        = 1e9      -- parameter along ray (0-1 for segment)
+    var x        = 0        -- hit world position
+    var y        = 0
+    var normalX  = 0        -- surface normal at hit
+    var normalY  = 0
+    var body     = nil      -- which body was hit
+
+    func toString()
+        return f"RayHit(t={self.t} pos={self.x},{self.y} n={self.normalX},{self.normalY})"
+    end
+end
+
+Class Raycast
+    -- Cast ray and return first hit
+    static func circle(ox, oy, dx, dy, length, cx, cy, r)
+        var hit = RayHit()
+        var t   = CollisionDetector.segmentCircle(
+            ox, oy,
+            ox + dx * length,
+            oy + dy * length,
+            cx, cy, r
+        )
+        IF t == nil THEN return hit END
+        hit.hit    = true
+        hit.t      = t * length
+        hit.x      = ox + dx * hit.t
+        hit.y      = oy + dy * hit.t
+        -- normal: from circle center to hit point
+        var nx     = hit.x - cx
+        var ny     = hit.y - cy
+        var nl     = sqrt(nx * nx + ny * ny)
+        IF nl > 0.0001 THEN
+            hit.normalX = nx / nl
+            hit.normalY = ny / nl
+        END
+        return hit
+    end
+
+    static func box(ox, oy, dx, dy, length, bx, by, bw, bh)
+        var hit = RayHit()
+        var t   = CollisionDetector.segmentBox(
+            ox, oy,
+            ox + dx * length,
+            oy + dy * length,
+            bx, by, bw, bh
+        )
+        IF t == nil THEN return hit END
+        hit.hit = true
+        hit.t   = t * length
+        hit.x   = ox + dx * hit.t
+        hit.y   = oy + dy * hit.t
+        -- compute normal from hit position
+        var cx  = bx + bw / 2
+        var cy  = by + bh / 2
+        var rx  = hit.x - cx
+        var ry  = hit.y - cy
+        var hw  = bw / 2
+        var hh  = bh / 2
+        IF abs(rx / hw) > abs(ry / hh) THEN
+            hit.normalX = IF rx > 0 THEN 1 ELSE -1 END
+            hit.normalY = 0
+        ELSE
+            hit.normalX = 0
+            hit.normalY = IF ry > 0 THEN 1 ELSE -1 END
+        END
+        return hit
+    end
+end
+
+-- ============================================================
+-- TRIGGER -- overlap-only (no physics response)
+-- ============================================================
+
+Class Trigger
+    var x        = 0
+    var y        = 0
+    var shapeType = "circle"
+    var radius   = 1.0
+    var width    = 1.0
+    var height   = 1.0
+    var active   = true
+    var tag      = "trigger"
+    var onEnter  = nil
+    var onExit   = nil
+    var onStay   = nil
+    var inside   = nil    -- set of body ids currently inside
+
+    func init(sx, sy)
+        self.x      = sx ?? 0
+        self.y      = sy ?? 0
+        self.inside = {}
+    end
+
+    func setCircle(r)
+        self.shapeType = "circle"
+        self.radius    = r
+        return self
+    end
+
+    func setBox(w, h)
+        self.shapeType = "box"
+        self.width     = w
+        self.height    = h
+        return self
+    end
+
+    func containsPoint(px, py)
+        IF not self.active THEN return false END
+        IF self.shapeType == "circle" THEN
+            return CollisionDetector.pointInCircle(
+                px, py, self.x, self.y, self.radius
+            )
+        END
+        return CollisionDetector.pointInBox(
+            px, py,
+            self.x - self.width  / 2,
+            self.y - self.height / 2,
+            self.width, self.height
+        )
+    end
+
+    func checkBody(body)
+        IF not self.active THEN return end
+        var inside = self.containsPoint(body.x, body.y)
+        var wasInside = self.inside[body] ?? false
+        IF inside and not wasInside THEN
+            self.inside[body] = true
+            IF self.onEnter != nil THEN self.onEnter(body) END
+        ELSEIF inside and wasInside THEN
+            IF self.onStay != nil THEN self.onStay(body) END
+        ELSEIF not inside and wasInside THEN
+            self.inside[body] = false
+            IF self.onExit != nil THEN self.onExit(body) END
+        END
+    end
+
+    func setOnEnter(fn) self.onEnter = fn return self end
+    func setOnExit(fn)  self.onExit  = fn return self end
+    func setOnStay(fn)  self.onStay  = fn return self end
+    func setTag(t)      self.tag     = t  return self end
+
+    func toString()
+        return f"Trigger[{self.tag}]({self.x},{self.y})"
+    end
+end
+
+-- ============================================================
+-- BROAD PHASE -- spatial hashing for fast pair detection
+-- ============================================================
+
+Class SpatialHash
+    var cellSize  = 64
+    var cells     = nil
+    var bodies    = nil
+
+    func init(cellSz)
+        self.cellSize = cellSz ?? 64
+        self.cells    = {}
+        self.bodies   = ArrayList()
+    end
+
+    func hash(x, y)
+        var cx = floor(x / self.cellSize)
+        var cy = floor(y / self.cellSize)
+        return f"{cx},{cy}"
+    end
+
+    func insert(body, aabb)
+        var x1 = floor(aabb.x / self.cellSize)
+        var y1 = floor(aabb.y / self.cellSize)
+        var x2 = floor((aabb.x + aabb.width)  / self.cellSize)
+        var y2 = floor((aabb.y + aabb.height) / self.cellSize)
+        FOR cx = x1, x2 DO
+            FOR cy = y1, y2 DO
+                var key = f"{cx},{cy}"
+                IF self.cells[key] == nil THEN
+                    self.cells[key] = ArrayList()
+                END
+                self.cells[key].push(body)
+            END
+        END
+    end
+
+    func query(aabb)
+        var result = ArrayList()
+        var x1 = floor(aabb.x / self.cellSize)
+        var y1 = floor(aabb.y / self.cellSize)
+        var x2 = floor((aabb.x + aabb.width)  / self.cellSize)
+        var y2 = floor((aabb.y + aabb.height) / self.cellSize)
+        var seen = {}
+        FOR cx = x1, x2 DO
+            FOR cy = y1, y2 DO
+                var key = f"{cx},{cy}"
+                var cell = self.cells[key]
+                IF cell != nil THEN
+                    FOR i = 1, cell.size DO
+                        var b = cell.get(i)
+                        IF not (seen[b] ?? false) THEN
+                            seen[b] = true
+                            result.push(b)
+                        END
+                    END
+                END
+            END
+        END
+        return result
+    end
+
+    func clear()
+        self.cells = {}
+    end
+end

@@ -1,0 +1,372 @@
+-- networking/rpc.lpp
+-- Lua++ RPC (Remote Procedure Call) System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+--
+-- Self-contained by design (no cross-file `require` of
+-- networking/tcp.lpp), matching this stdlib's existing convention of
+-- every file being independently runnable/testable on its own. The
+-- transport here is an in-process inbox/outbox model rather than a
+-- real socket -- two RPCEndpoints :connect() to each other directly.
+-- This is deliberate: it makes the request/response/notify CONTRACT
+-- (method dispatch, id-matching, error propagation, ordering) fully
+-- unit-testable without depending on any actual network I/O, and the
+-- same message shapes drop straight onto a real transport (a
+-- `Packet` over `networking/tcp.lpp`'s `TCPConnection`, a WebSocket
+-- frame, etc) later -- only :_deliver()'s destination changes.
+--
+-- Message flow is explicitly two-step and queue-based rather than
+-- immediate, modeling a real network round trip: calling :request()
+-- queues a message on the PEER's inbox; nothing happens until the
+-- peer calls :processInbox() (that's "the server handling the
+-- request"), which executes the handler and queues a response back
+-- on the ORIGINAL caller's inbox; nothing happens with the result
+-- until the caller in turn calls :processInbox() (that's "the client
+-- receiving the response"), which is what actually fires the
+-- onResult/onError callback.
+--
+-- Classes:
+--   RPCRegistry -- method name -> handler function, with call() dispatch
+--   RPCEndpoint -- one side of a connection: registry + peer + pending calls
+
+-- ============================================================
+-- RPCREGISTRY -- method dispatch table
+-- ============================================================
+
+Class RPCRegistry
+    var handlers = nil   -- {} methodName -> func(args) -> result (or {error=msg})
+
+    constructor()
+        self.handlers = {}
+    end
+
+    func register(methodName, handler)
+        self.handlers[methodName] = handler
+        return self
+    end
+
+    func hasMethod(methodName)
+        return self.handlers[methodName] != nil
+    end
+
+    -- Executes `methodName` with `args` and returns a uniform result
+    -- table {ok=bool, result=any-or-nil, error=string-or-nil}. An
+    -- unregistered method is itself just an ok=false error result,
+    -- same shape as an application-level failure -- callers don't
+    -- need to special-case "method not found" differently from any
+    -- other RPC error.
+    func call(methodName, args)
+        var handler = self.handlers[methodName]
+        if handler == nil then
+            return {ok = false, result = nil, error = f"unknown RPC method: {methodName}"}
+        end
+        var outcome = handler(args)
+        -- A handler may itself return {error=msg} to signal an
+        -- application-level failure (e.g. "insufficient funds")
+        -- without that being confused with an RPC-transport-level
+        -- failure like an unknown method.
+        if typeof(outcome) == "table" and outcome.error != nil then
+            return {ok = false, result = nil, error = outcome.error}
+        end
+        return {ok = true, result = outcome, error = nil}
+    end
+end
+
+-- ============================================================
+-- RPCENDPOINT -- one side of a connection
+-- ============================================================
+
+Class RPCEndpoint
+    var registry = nil
+    var peer = nil
+    var nextId = 1
+    var pending = nil     -- {} callId -> {onResult=, onError=}
+    var inbox = nil         -- Array of {msg=, sender=} awaiting :processInbox()
+
+    constructor(registry)
+        self.registry = registry or RPCRegistry()
+        self.peer = nil
+        self.nextId = 1
+        self.pending = {}
+        self.inbox = Array()
+    end
+
+    -- Links two endpoints bidirectionally so either side can
+    -- :request()/:notify() the other.
+    func connect(other)
+        self.peer = other
+        other.peer = self
+        return self
+    end
+
+    func isConnected()
+        return self.peer != nil
+    end
+
+    func pendingCount()
+        var n = 0
+        FOR id, cb IN self.pending DO
+            n = n + 1
+        END
+        return n
+    end
+
+    func hasPendingCall(callId)
+        return self.pending[callId] != nil
+    end
+
+    -- Queues a request on the peer's inbox and returns the assigned
+    -- call id immediately (the id is useful for cancellation/
+    -- correlation even before the response arrives). `onResult`/
+    -- `onError` fire later, once BOTH sides have processed their
+    -- inbox (peer executes + responds, then self receives the
+    -- response) -- see the file header for the full two-step flow.
+    -- If this endpoint isn't connected to a peer, `onError` fires
+    -- immediately (synchronously) instead, and nil is returned.
+    func request(methodName, args, onResult, onError)
+        if self.peer == nil then
+            if onError != nil then onError("not connected to a peer") end
+            return nil
+        end
+        var id = self.nextId
+        self.nextId = self.nextId + 1
+        self.pending[id] = {onResult = onResult, onError = onError}
+        var msg = {id = id, mtype = "request", method = methodName, args = args}
+        self.peer:_deliver(msg, self)
+        return id
+    end
+
+    -- Fire-and-forget: the peer will execute the handler when it
+    -- processes its inbox, but no response is ever sent back and no
+    -- callback is ever invoked, regardless of whether the handler
+    -- succeeds or fails.
+    func notify(methodName, args)
+        if self.peer == nil then return end
+        var msg = {id = nil, mtype = "notify", method = methodName, args = args}
+        self.peer:_deliver(msg, self)
+    end
+
+    func _deliver(msg, sender)
+        self.inbox:push({msg = msg, sender = sender})
+    end
+
+    -- Drains and processes every message currently in this
+    -- endpoint's inbox, in the order they arrived:
+    --   "request" -> executes the handler via self.registry, then
+    --                queues a "response" message back onto whoever
+    --                sent the request (their inbox, not processed
+    --                until THEY call :processInbox()).
+    --   "notify"  -> executes the handler, discards the result.
+    --   "response"-> looks up the matching pending call by id and
+    --                fires onResult/onError, then clears that pending
+    --                entry.
+    -- Safe to call on an empty inbox (a no-op).
+    func processInbox()
+        var n = self.inbox:len()
+        var i = 1
+        WHILE i <= n DO
+            var entry = self.inbox:get(i)
+            var msg = entry.msg
+            var sender = entry.sender
+
+            if msg.mtype == "request" then
+                var outcome = self.registry:call(msg.method, msg.args)
+                var response = {id = msg.id, mtype = "response",
+                                 ok = outcome.ok, result = outcome.result, error = outcome.error}
+                sender:_deliver(response, self)
+            elseif msg.mtype == "notify" then
+                self.registry:call(msg.method, msg.args)
+            elseif msg.mtype == "response" then
+                var cb = self.pending[msg.id]
+                if cb != nil then
+                    self.pending[msg.id] = nil
+                    if msg.ok then
+                        if cb.onResult != nil then cb.onResult(msg.result) end
+                    else
+                        if cb.onError != nil then cb.onError(msg.error) end
+                    end
+                end
+            end
+
+            i += 1
+        END
+        self.inbox = Array()
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func rpc_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func rpc_run_tests()
+    PRINT "=== networking/rpc.lpp self-tests ==="
+
+    -- Test 1: RPCRegistry call succeeds for a registered method
+    var reg1 = RPCRegistry()
+    reg1:register("add", func(args) return args.a + args.b end)
+    var callResult = reg1:call("add", {a = 2, b = 3})
+    rpc_check("registry call succeeds and returns the handler's result",
+        callResult.ok and callResult.result == 5)
+
+    -- Test 2: RPCRegistry call on an unregistered method fails cleanly
+    var missingResult = reg1:call("subtract", {a = 5, b = 2})
+    rpc_check("registry call on an unknown method returns ok=false",
+        not missingResult.ok and missingResult.error != nil)
+
+    -- Test 3: a handler returning {error=...} is treated as an application-level failure
+    reg1:register("withdraw", func(args)
+        if args.amount > 100 then return {error = "insufficient funds"} end
+        return {newBalance = 100 - args.amount}
+    end)
+    var appError = reg1:call("withdraw", {amount = 500})
+    rpc_check("a handler's {error=...} result is surfaced as ok=false",
+        not appError.ok and appError.error == "insufficient funds")
+    var appOk = reg1:call("withdraw", {amount = 30})
+    rpc_check("a handler's normal result is surfaced as ok=true",
+        appOk.ok and appOk.result.newBalance == 70)
+
+    -- Test 4: full round-trip request/response between two connected endpoints
+    var serverRegistry = RPCRegistry()
+    serverRegistry:register("ping", func(args) return "pong" end)
+    var client = RPCEndpoint()
+    var server = RPCEndpoint(serverRegistry)
+    client:connect(server)
+
+    var gotResult = nil
+    var gotError = nil
+    client:request("ping", {}, func(r) gotResult = r end, func(e) gotError = e end)
+    rpc_check("request() alone does not resolve the callback yet",
+        gotResult == nil and gotError == nil)
+
+    server:processInbox()   -- server executes "ping" and queues a response
+    rpc_check("processing the server's inbox does not itself resolve the client's callback",
+        gotResult == nil)
+
+    client:processInbox()   -- client receives the response and fires onResult
+    rpc_check("processing the client's inbox after the server responds fires onResult",
+        gotResult == "pong" and gotError == nil)
+
+    -- Test 5: requesting an unknown method on the peer fires onError, not onResult
+    var client2 = RPCEndpoint()
+    var server2 = RPCEndpoint(RPCRegistry())
+    client2:connect(server2)
+    var res2 = nil
+    var err2 = nil
+    client2:request("doesNotExist", {}, func(r) res2 = r end, func(e) err2 = e end)
+    server2:processInbox()
+    client2:processInbox()
+    rpc_check("requesting an unregistered method fires onError",
+        res2 == nil and err2 != nil)
+
+    -- Test 6: notify() executes the handler but never triggers any callback
+    var notifyHit = false
+    var reg3 = RPCRegistry()
+    reg3:register("logEvent", func(args) notifyHit = true; return "ignored" end)
+    var a3 = RPCEndpoint()
+    var b3 = RPCEndpoint(reg3)
+    a3:connect(b3)
+    a3:notify("logEvent", {name = "test"})
+    b3:processInbox()
+    rpc_check("notify's handler actually executes", notifyHit)
+    rpc_check("notify never creates a pending call on the sender",
+        a3:pendingCount() == 0)
+
+    -- Test 7: connections are bidirectional -- the "server" can also call the "client"
+    var regA = RPCRegistry()
+    regA:register("clientMethod", func(args) return "from client" end)
+    var regB = RPCRegistry()
+    regB:register("serverMethod", func(args) return "from server" end)
+    var epA = RPCEndpoint(regA)
+    var epB = RPCEndpoint(regB)
+    epA:connect(epB)
+
+    var resultFromServer = nil
+    epA:request("serverMethod", {}, func(r) resultFromServer = r end, nil)
+    epB:processInbox()
+    epA:processInbox()
+    rpc_check("the connecting endpoint can call the other side's methods",
+        resultFromServer == "from server")
+
+    var resultFromClient = nil
+    epB:request("clientMethod", {}, func(r) resultFromClient = r end, nil)
+    epA:processInbox()
+    epB:processInbox()
+    rpc_check("the connected-to endpoint can call back the other way too",
+        resultFromClient == "from client")
+
+    -- Test 8: multiple concurrent requests resolve to the CORRECT callback each, by id
+    var regEcho = RPCRegistry()
+    regEcho:register("echo", func(args) return args.value end)
+    var cAll = RPCEndpoint()
+    var sAll = RPCEndpoint(regEcho)
+    cAll:connect(sAll)
+
+    var got1 = nil
+    var got2 = nil
+    var got3 = nil
+    cAll:request("echo", {value = "first"}, func(r) got1 = r end, nil)
+    cAll:request("echo", {value = "second"}, func(r) got2 = r end, nil)
+    cAll:request("echo", {value = "third"}, func(r) got3 = r end, nil)
+    sAll:processInbox()
+    cAll:processInbox()
+    rpc_check("concurrent request 1 resolves to its own correct result", got1 == "first")
+    rpc_check("concurrent request 2 resolves to its own correct result", got2 == "second")
+    rpc_check("concurrent request 3 resolves to its own correct result", got3 == "third")
+
+    -- Test 9: pendingCount reflects outstanding calls and drops to 0 once all resolve
+    var regSlow = RPCRegistry()
+    regSlow:register("slow", func(args) return "done" end)
+    var cP = RPCEndpoint()
+    var sP = RPCEndpoint(regSlow)
+    cP:connect(sP)
+    cP:request("slow", {}, func(r) end, nil)
+    cP:request("slow", {}, func(r) end, nil)
+    rpc_check("pendingCount reflects outstanding unresolved calls", cP:pendingCount() == 2)
+    sP:processInbox()
+    cP:processInbox()
+    rpc_check("pendingCount drops to 0 once every call has resolved", cP:pendingCount() == 0)
+
+    -- Test 10: request ids increase monotonically
+    var cIds = RPCEndpoint()
+    var sIds = RPCEndpoint(RPCRegistry())
+    cIds:connect(sIds)
+    var id1 = cIds:request("x", {}, nil, nil)
+    var id2 = cIds:request("x", {}, nil, nil)
+    rpc_check("successive request ids increase monotonically", id2 > id1)
+
+    -- Test 11: requesting with no peer connected fires onError synchronously
+    var lonelyEndpoint = RPCEndpoint()
+    var lonelyErr = nil
+    var returnedId = lonelyEndpoint:request("anything", {}, func(r) end, func(e) lonelyErr = e end)
+    rpc_check("requesting with no connected peer fails synchronously via onError",
+        lonelyErr != nil and returnedId == nil)
+
+    -- Test 12: processInbox on an empty inbox is a safe no-op
+    var emptyEp = RPCEndpoint()
+    emptyEp:processInbox()
+    rpc_check("processInbox on an empty inbox does not error", true)
+
+    -- Test 13: isConnected reflects connection state
+    var soloEp = RPCEndpoint()
+    rpc_check("a fresh unconnected endpoint reports isConnected() == false",
+        not soloEp:isConnected())
+    var otherEp = RPCEndpoint()
+    soloEp:connect(otherEp)
+    rpc_check("isConnected() is true after :connect()", soloEp:isConnected())
+    rpc_check("connect() links both sides, not just the caller",
+        otherEp:isConnected())
+
+    PRINT "=== All networking/rpc.lpp tests passed ==="
+end
+
+if __MAIN__ then rpc_run_tests() end

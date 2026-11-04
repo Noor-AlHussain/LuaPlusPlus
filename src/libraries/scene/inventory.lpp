@@ -1,0 +1,610 @@
+-- scene/inventory.lpp
+-- Lua++ Inventory & Crafting System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random,pow,
+--   atan,log,exp,tan (NOT asin,acos,fmod)
+--
+-- Self-contained by design (no cross-file `require`), matching this
+-- stdlib's existing convention of every file being independently
+-- runnable/testable on its own.
+--
+-- Classes:
+--   Item           -- a static item definition (id, name, stacking rules, etc)
+--   ItemStack      -- a runtime (item, count) pair occupying one inventory slot
+--   Inventory      -- fixed-capacity slot array with auto-stacking add/remove
+--   Equipment      -- named equip slots (weapon, head, chest, ...) backed by category checks
+--   CraftingRecipe -- ingredient list -> output, checked/applied against an Inventory
+
+-- ============================================================
+-- ITEM -- static item definition
+-- ============================================================
+
+Class Item
+    var id = ""
+    var name = ""
+    var category = "misc"   -- e.g. "weapon", "armor", "consumable", "material", "misc"
+    var maxStack = 99        -- 1 means non-stackable (unique/equippable items)
+    var value = 0             -- economy/vendor value
+    var weight = 0.0
+
+    constructor(id, name, category, maxStack, value, weight)
+        self.id = id or ""
+        self.name = name or id or "Unknown Item"
+        self.category = category or "misc"
+        self.maxStack = maxStack ?? 99
+        self.value = value ?? 0
+        self.weight = weight ?? 0.0
+    end
+
+    func isStackable()
+        return self.maxStack > 1
+    end
+
+    func toString()
+        return f"Item({self.id}: {self.name} x{self.maxStack} [{self.category}])"
+    end
+end
+
+-- ============================================================
+-- ITEMSTACK -- a runtime (item, count) pair
+-- ============================================================
+
+Class ItemStack
+    var item = nil
+    var count = 0
+
+    constructor(item, count)
+        self.item = item
+        self.count = count ?? 1
+    end
+
+    func isEmpty()
+        return self.item == nil or self.count <= 0
+    end
+
+    func isFull()
+        if self.item == nil then return true end
+        return self.count >= self.item.maxStack
+    end
+
+    func spaceRemaining()
+        if self.item == nil then return 0 end
+        return self.item.maxStack - self.count
+    end
+
+    -- True if `other` holds the same item id and this stack isn't
+    -- already at its cap.
+    func canStackWith(other)
+        if self.item == nil or other.item == nil then return false end
+        if self.item.id != other.item.id then return false end
+        return self:spaceRemaining() > 0
+    end
+
+    -- Moves as much of `other`'s count into this stack as will fit
+    -- (respecting maxStack); mutates both stacks and returns how many
+    -- units were actually transferred.
+    func mergeFrom(other)
+        if not self:canStackWith(other) then return 0 end
+        var space = self:spaceRemaining()
+        var moved = min(space, other.count)
+        self.count = self.count + moved
+        other.count = other.count - moved
+        return moved
+    end
+
+    -- Splits `amount` units off into a brand-new ItemStack, reducing
+    -- this stack's count in place. Returns nil if `amount` is invalid
+    -- (<=0 or >= this stack's current count -- use the whole stack
+    -- directly instead of "splitting" 100% of it).
+    func split(amount)
+        if amount <= 0 or amount >= self.count then return nil end
+        self.count = self.count - amount
+        return ItemStack(self.item, amount)
+    end
+
+    func toString()
+        if self:isEmpty() then return "ItemStack(empty)" end
+        return f"ItemStack({self.item.name} x{self.count})"
+    end
+end
+
+-- ============================================================
+-- INVENTORY -- fixed-capacity slot array
+-- ============================================================
+
+Class Inventory
+    var slots = nil        -- Array of ItemStack (or nil for an empty slot)
+    var capacity = 0
+
+    constructor(capacity)
+        self.capacity = capacity ?? 20
+        self.slots = Array()
+        var i = 1
+        WHILE i <= self.capacity DO
+            self.slots:push(nil)
+            i += 1
+        END
+    end
+
+    func isFull()
+        var i = 1
+        WHILE i <= self.capacity DO
+            if self.slots:get(i) == nil then return false end
+            i += 1
+        END
+        return true
+    end
+
+    -- Returns the slot index (1-based) of the first stack holding
+    -- `itemId` that still has room for more, or nil if none exists.
+    func _findStackableSlot(itemId)
+        var i = 1
+        WHILE i <= self.capacity DO
+            var s = self.slots:get(i)
+            if s != nil and s.item.id == itemId and s:spaceRemaining() > 0 then
+                return i
+            end
+            i += 1
+        END
+        return nil
+    end
+
+    func _findEmptySlot()
+        var i = 1
+        WHILE i <= self.capacity DO
+            if self.slots:get(i) == nil then return i end
+            i += 1
+        END
+        return nil
+    end
+
+    -- Adds `count` units of `item`, first topping up any existing
+    -- partial stacks of the same item, then filling empty slots with
+    -- new stacks. Returns the number of units that could NOT be
+    -- added (0 means everything fit).
+    func addItem(item, count)
+        var remaining = count ?? 1
+
+        if item:isStackable() then
+            var guard = 0
+            WHILE remaining > 0 and guard < 10000 DO
+                var idx = self:_findStackableSlot(item.id)
+                if idx == nil then break end
+                var s = self.slots:get(idx)
+                var space = s:spaceRemaining()
+                var moved = min(space, remaining)
+                s.count = s.count + moved
+                remaining = remaining - moved
+                guard += 1
+            END
+        end
+
+        var guard2 = 0
+        WHILE remaining > 0 and guard2 < 10000 DO
+            var emptyIdx = self:_findEmptySlot()
+            if emptyIdx == nil then break end
+            var newCount = min(item.maxStack, remaining)
+            self.slots:set(emptyIdx, ItemStack(item, newCount))
+            remaining = remaining - newCount
+            guard2 += 1
+        END
+
+        return remaining
+    end
+
+    -- Removes up to `count` units of `itemId`, draining across as
+    -- many stacks as needed (emptying/removing a stack entirely once
+    -- it reaches zero). Returns the number of units actually removed
+    -- (may be less than requested if the inventory doesn't hold
+    -- enough).
+    func removeItem(itemId, count)
+        var remaining = count ?? 1
+        var removed = 0
+        var i = 1
+        WHILE i <= self.capacity and remaining > 0 DO
+            var s = self.slots:get(i)
+            if s != nil and s.item.id == itemId then
+                var take = min(s.count, remaining)
+                s.count = s.count - take
+                remaining = remaining - take
+                removed = removed + take
+                if s.count <= 0 then
+                    self.slots:set(i, nil)
+                end
+            end
+            i += 1
+        END
+        return removed
+    end
+
+    func countItem(itemId)
+        var total = 0
+        var i = 1
+        WHILE i <= self.capacity DO
+            var s = self.slots:get(i)
+            if s != nil and s.item.id == itemId then
+                total = total + s.count
+            end
+            i += 1
+        END
+        return total
+    end
+
+    func hasItem(itemId, count)
+        return self:countItem(itemId) >= (count ?? 1)
+    end
+
+    -- Returns the 1-based slot index of the first stack holding
+    -- `itemId`, or nil if not present.
+    func findItemSlot(itemId)
+        var i = 1
+        WHILE i <= self.capacity DO
+            var s = self.slots:get(i)
+            if s != nil and s.item.id == itemId then return i end
+            i += 1
+        END
+        return nil
+    end
+
+    func totalWeight()
+        var w = 0.0
+        var i = 1
+        WHILE i <= self.capacity DO
+            var s = self.slots:get(i)
+            if s != nil then
+                w = w + s.item.weight * s.count
+            end
+            i += 1
+        END
+        return w
+    end
+
+    -- Returns an Array() of every non-empty ItemStack, sorted by
+    -- descending total value (unit value * count) -- useful for a
+    -- "most valuable first" inventory screen sort. Doesn't mutate
+    -- the inventory's slot layout.
+    func sortedByValue()
+        var result = Array()
+        var i = 1
+        WHILE i <= self.capacity DO
+            var s = self.slots:get(i)
+            if s != nil then result:push(s) end
+            i += 1
+        END
+        result:sort(func(a, b)
+            return (a.item.value * a.count) > (b.item.value * b.count)
+        end)
+        return result
+    end
+
+    func usedSlotCount()
+        var n = 0
+        var i = 1
+        WHILE i <= self.capacity DO
+            if self.slots:get(i) != nil then n = n + 1 end
+            i += 1
+        END
+        return n
+    end
+end
+
+-- ============================================================
+-- EQUIPMENT -- named equip slots, category-checked
+-- ============================================================
+
+Class Equipment
+    var slotCategories = nil   -- {} slotName -> required item category
+    var equipped = nil          -- {} slotName -> ItemStack (always count=1) or nil
+
+    -- slotDefs: an Array of {slot=slotName, category=requiredCategory}
+    constructor(slotDefs)
+        self.slotCategories = {}
+        self.equipped = {}
+        var i = 1
+        var n = slotDefs:len()
+        WHILE i <= n DO
+            var d = slotDefs:get(i)
+            self.slotCategories[d.slot] = d.category
+            self.equipped[d.slot] = nil
+            i += 1
+        END
+    end
+
+    func hasSlot(slotName)
+        return self.slotCategories[slotName] != nil
+    end
+
+    -- Equips `item` into `slotName` if its category matches what that
+    -- slot requires. Returns a table {ok=bool, previous=ItemStack-or-nil,
+  -- reason=string-or-nil} -- `previous` (if any) is what was equipped
+    -- there before, for the caller to put back into their Inventory.
+    func equip(slotName, item)
+        if not self:hasSlot(slotName) then
+            return {ok = false, previous = nil, reason = "no such equip slot"}
+        end
+        var required = self.slotCategories[slotName]
+        if item.category != required then
+            return {ok = false, previous = nil,
+                    reason = f"item category '{item.category}' does not match slot requirement '{required}'"}
+        end
+        var previous = self.equipped[slotName]
+        self.equipped[slotName] = ItemStack(item, 1)
+        return {ok = true, previous = previous, reason = nil}
+    end
+
+    -- Clears `slotName` and returns whatever ItemStack was equipped
+    -- there (nil if the slot was already empty).
+    func unequip(slotName)
+        if not self:hasSlot(slotName) then return nil end
+        var previous = self.equipped[slotName]
+        self.equipped[slotName] = nil
+        return previous
+    end
+
+    func getEquipped(slotName)
+        return self.equipped[slotName]
+    end
+
+    func isEquipped(slotName)
+        return self.equipped[slotName] != nil
+    end
+end
+
+-- ============================================================
+-- CRAFTINGRECIPE -- ingredients -> output
+-- ============================================================
+
+Class CraftingRecipe
+    var name = ""
+    var ingredients = nil   -- Array of {itemId=, count=}
+    var outputItem = nil
+    var outputCount = 1
+
+    constructor(name, outputItem, outputCount)
+        self.name = name or "recipe"
+        self.ingredients = Array()
+        self.outputItem = outputItem
+        self.outputCount = outputCount ?? 1
+    end
+
+    func addIngredient(itemId, count)
+        self.ingredients:push({itemId = itemId, count = count ?? 1})
+        return self
+    end
+
+    -- True if `inventory` holds enough of every ingredient to craft
+    -- this recipe once.
+    func canCraft(inventory)
+        var i = 1
+        var n = self.ingredients:len()
+        WHILE i <= n DO
+            var ing = self.ingredients:get(i)
+            if not inventory:hasItem(ing.itemId, ing.count) then return false end
+            i += 1
+        END
+        return true
+    end
+
+    -- Attempts to craft once: consumes every ingredient from
+    -- `inventory` and adds the output item. Returns true on success.
+    -- If the inventory doesn't have enough of every ingredient, NO
+    -- ingredients are consumed at all (checked up front via
+    -- :canCraft() before touching anything) -- crafting either fully
+    -- succeeds or has zero effect, never partially consumes.
+    func craft(inventory)
+        if not self:canCraft(inventory) then return false end
+        var i = 1
+        var n = self.ingredients:len()
+        WHILE i <= n DO
+            var ing = self.ingredients:get(i)
+            inventory:removeItem(ing.itemId, ing.count)
+            i += 1
+        END
+        inventory:addItem(self.outputItem, self.outputCount)
+        return true
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func inv_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func inv_run_tests()
+    PRINT "=== scene/inventory.lpp self-tests ==="
+
+    var potion = Item("potion", "Health Potion", "consumable", 10, 5, 0.5)
+    var sword = Item("sword", "Iron Sword", "weapon", 1, 50, 3.0)
+    var ore = Item("ore", "Iron Ore", "material", 99, 2, 1.0)
+    var ingot = Item("ingot", "Iron Ingot", "material", 99, 6, 1.2)
+
+    -- Test 1: ItemStack canStackWith same item under maxStack
+    var stackA = ItemStack(potion, 3)
+    var stackB = ItemStack(potion, 4)
+    inv_check("stacks of the same item can stack", stackA:canStackWith(stackB))
+
+    -- Test 2: ItemStack cannot stack different items
+    var stackSword = ItemStack(sword, 1)
+    inv_check("stacks of different items cannot stack",
+        not stackA:canStackWith(stackSword))
+
+    -- Test 3: mergeFrom respects maxStack
+    var full1 = ItemStack(potion, 8)
+    var full2 = ItemStack(potion, 5)
+    var moved = full1:mergeFrom(full2)
+    inv_check("mergeFrom moves only up to the remaining space",
+        moved == 2 and full1.count == 10 and full2.count == 3)
+
+    -- Test 4: split creates a new stack and reduces the original
+    var toSplit = ItemStack(ore, 10)
+    var splitOff = toSplit:split(4)
+    inv_check("split reduces the original stack and returns the split-off part",
+        toSplit.count == 6 and splitOff.count == 4 and splitOff.item.id == "ore")
+
+    -- Test 5: split of the full amount or more returns nil (use the whole stack instead)
+    var noSplit = ItemStack(ore, 5)
+    inv_check("split of >= the full count is rejected",
+        noSplit:split(5) == nil and noSplit:split(6) == nil)
+
+    -- Test 6: Inventory addItem stacks into an existing partial stack first
+    var inv1 = Inventory(5)
+    inv1:addItem(potion, 3)
+    inv1:addItem(potion, 4)
+    inv_check("addItem tops up an existing stack instead of creating a new one",
+        inv1:countItem("potion") == 7 and inv1:usedSlotCount() == 1)
+
+    -- Test 7: addItem creates a new slot once the existing stack is full
+    var inv2 = Inventory(5)
+    inv2:addItem(potion, 10)  -- fills the maxStack=10 exactly
+    inv2:addItem(potion, 3)   -- must spill into a second slot
+    inv_check("addItem spills into a new slot once the first is full",
+        inv2:countItem("potion") == 13 and inv2:usedSlotCount() == 2)
+
+    -- Test 8: addItem returns leftover count when the inventory is full
+    var inv3 = Inventory(1)
+    var leftover1 = inv3:addItem(sword, 1)  -- fills the only slot (maxStack=1)
+    var leftover2 = inv3:addItem(potion, 5) -- no room left at all
+    inv_check("addItem returns 0 leftover when everything fit", leftover1 == 0)
+    inv_check("addItem returns the full amount as leftover when nothing fit",
+        leftover2 == 5)
+
+    -- Test 9: removeItem drains across multiple stacks as needed
+    var inv4 = Inventory(5)
+    inv4:addItem(potion, 10)
+    inv4:addItem(potion, 6)   -- second stack: 6
+    var removed = inv4:removeItem("potion", 12)  -- drains stack 1 fully + 2 from stack 2
+    inv_check("removeItem drains across multiple stacks",
+        removed == 12 and inv4:countItem("potion") == 4)
+
+    -- Test 10: removeItem empties a stack's slot once its count hits 0
+    var inv5 = Inventory(3)
+    inv5:addItem(ore, 5)
+    inv5:removeItem("ore", 5)
+    inv_check("removeItem clears the slot when the stack is fully consumed",
+        inv5:usedSlotCount() == 0 and inv5:findItemSlot("ore") == nil)
+
+    -- Test 11: removeItem can't remove more than is present
+    var inv6 = Inventory(3)
+    inv6:addItem(ore, 3)
+    var removedShort = inv6:removeItem("ore", 10)
+    inv_check("removeItem returns only what was actually available",
+        removedShort == 3 and inv6:countItem("ore") == 0)
+
+    -- Test 12: hasItem / countItem
+    var inv7 = Inventory(5)
+    inv7:addItem(ingot, 7)
+    inv_check("hasItem true for a sufficient count", inv7:hasItem("ingot", 5))
+    inv_check("hasItem false for an insufficient count", not inv7:hasItem("ingot", 8))
+    inv_check("hasItem false for an absent item", not inv7:hasItem("sword", 1))
+
+    -- Test 13: isFull
+    var inv8 = Inventory(2)
+    inv_check("a fresh inventory is not full", not inv8:isFull())
+    inv8:addItem(sword, 1)
+    inv8:addItem(sword, 1)  -- non-stackable -> needs its own slot
+    inv_check("an inventory with every slot occupied is full", inv8:isFull())
+
+    -- Test 14: totalWeight sums unit weight * count across all stacks
+    var inv9 = Inventory(5)
+    inv9:addItem(ore, 4)     -- 4 * 1.0 = 4.0
+    inv9:addItem(potion, 2)  -- 2 * 0.5 = 1.0
+    inv_check("totalWeight sums weight*count across every stack",
+        abs(inv9:totalWeight() - 5.0) < 0.001)
+
+    -- Test 15: sortedByValue orders highest total-value stack first
+    var inv10 = Inventory(5)
+    inv10:addItem(ore, 1)     -- value 2
+    inv10:addItem(sword, 1)   -- value 50
+    inv10:addItem(potion, 1)  -- value 5
+    var sorted = inv10:sortedByValue()
+    inv_check("sortedByValue puts the highest-value stack first",
+        sorted:get(1).item.id == "sword")
+    inv_check("sortedByValue puts the lowest-value stack last",
+        sorted:get(3).item.id == "ore")
+
+    -- Test 16: findItemSlot
+    var inv11 = Inventory(5)
+    inv11:addItem(ingot, 2)
+    inv_check("findItemSlot locates a present item", inv11:findItemSlot("ingot") != nil)
+    inv_check("findItemSlot returns nil for an absent item",
+        inv11:findItemSlot("sword") == nil)
+
+    -- Test 17: Equipment equip validates item category against the slot
+    var eqSlots = Array({slot = "weapon", category = "weapon"}, {slot = "head", category = "armor"})
+    var eq = Equipment(eqSlots)
+    var equipResult = eq:equip("weapon", sword)
+    inv_check("equipping a matching-category item succeeds", equipResult.ok)
+    var badResult = eq:equip("weapon", potion)
+    inv_check("equipping a mismatched-category item fails", not badResult.ok)
+
+    -- Test 18: equip returns the previously-equipped item so it can go back to inventory
+    var sword2 = Item("sword2", "Silver Sword", "weapon", 1, 80, 3.0)
+    var swapResult = eq:equip("weapon", sword2)
+    inv_check("re-equipping a slot returns the previous item",
+        swapResult.previous != nil and swapResult.previous.item.id == "sword")
+    inv_check("re-equipping a slot updates to the new item",
+        eq:getEquipped("weapon").item.id == "sword2")
+
+    -- Test 19: unequip clears the slot and returns what was there
+    var unequipped = eq:unequip("weapon")
+    inv_check("unequip returns the item that was equipped",
+        unequipped.item.id == "sword2")
+    inv_check("unequip clears the slot", not eq:isEquipped("weapon"))
+
+    -- Test 20: equip into a nonexistent slot fails cleanly
+    var noSlotResult = eq:equip("feet", sword)
+    inv_check("equipping into a nonexistent slot fails cleanly", not noSlotResult.ok)
+
+    -- Test 21: CraftingRecipe canCraft / craft consumes ingredients and produces output
+    var craftInv = Inventory(10)
+    craftInv:addItem(ore, 3)
+    var recipe = CraftingRecipe("Smelt Ingot", ingot, 1)
+    recipe:addIngredient("ore", 3)
+    inv_check("canCraft true when ingredients are sufficient", recipe:canCraft(craftInv))
+    var craftedOk = recipe:craft(craftInv)
+    inv_check("craft() returns true on success", craftedOk)
+    inv_check("craft() consumes the ingredients", craftInv:countItem("ore") == 0)
+    inv_check("craft() produces the output item", craftInv:countItem("ingot") == 1)
+
+    -- Test 22: craft() fails cleanly (and consumes nothing) when short on ingredients
+    var shortInv = Inventory(10)
+    shortInv:addItem(ore, 1)  -- need 3
+    var recipe2 = CraftingRecipe("Smelt Ingot 2", ingot, 1)
+    recipe2:addIngredient("ore", 3)
+    var craftedFail = recipe2:craft(shortInv)
+    inv_check("craft() returns false when ingredients are insufficient",
+        not craftedFail)
+    inv_check("a failed craft consumes nothing at all",
+        shortInv:countItem("ore") == 1)
+
+    -- Test 23: a multi-ingredient recipe requires ALL ingredients present
+    var multiInv = Inventory(10)
+    multiInv:addItem(ore, 5)
+    -- missing a hypothetical "coal" ingredient entirely
+    var recipe3 = CraftingRecipe("Steel Ingot", ingot, 1)
+    recipe3:addIngredient("ore", 2)
+    recipe3:addIngredient("coal", 1)
+    inv_check("canCraft is false when any single ingredient is entirely missing",
+        not recipe3:canCraft(multiInv))
+
+    -- Test 24: non-stackable items (maxStack=1) never merge into one slot
+    var invUnique = Inventory(5)
+    invUnique:addItem(sword, 1)
+    invUnique:addItem(sword, 1)
+    inv_check("non-stackable items always occupy separate slots",
+        invUnique:usedSlotCount() == 2 and invUnique:countItem("sword") == 2)
+
+    PRINT "=== All scene/inventory.lpp tests passed ==="
+end
+
+if __MAIN__ then inv_run_tests() end

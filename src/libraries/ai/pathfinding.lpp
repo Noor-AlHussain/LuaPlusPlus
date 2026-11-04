@@ -1,0 +1,418 @@
+-- Lua++ AI Pathfinding Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 07 -- ai/pathfinding.lpp
+--
+-- A* pathfinding + navigation grid + flow fields
+
+-- ============================================================
+-- GRID NODE -- single cell in navigation grid
+-- ============================================================
+
+Class GridNode
+    var x         = 0
+    var y         = 0
+    var walkable  = true
+    var cost      = 1.0       -- movement cost multiplier
+    var g         = 0         -- cost from start
+    var h         = 0         -- heuristic to goal
+    var f         = 0         -- g + h
+    var parent    = nil
+    var inOpen    = false
+    var inClosed  = false
+
+    func init(gx, gy, walkable)
+        self.x        = gx       ?? 0
+        self.y        = gy       ?? 0
+        self.walkable = walkable ?? true
+        self.cost     = 1.0
+        self.reset()
+    end
+
+    func reset()
+        self.g        = 0
+        self.h        = 0
+        self.f        = 0
+        self.parent   = nil
+        self.inOpen   = false
+        self.inClosed = false
+    end
+
+    func toString()
+        return f"Node({self.x},{self.y}) f={self.f} walkable={self.walkable}"
+    end
+end
+
+-- ============================================================
+-- NAVIGATION GRID -- 2D grid for pathfinding
+-- ============================================================
+
+Class NavGrid
+    var width     = 0
+    var height    = 0
+    var cellSize  = 32
+    var nodes     = nil
+    var allowDiag = true
+    var diagCost  = 1.414     -- sqrt(2) for diagonal movement
+
+    func init(w, h, cellSz)
+        self.width    = w      ?? 20
+        self.height   = h      ?? 20
+        self.cellSize = cellSz ?? 32
+        self.nodes    = Array()
+        FOR y = 0, self.height - 1 DO
+            FOR x = 0, self.width - 1 DO
+                var node = GridNode()
+                node.init(x, y, true)
+                push(self.nodes, node)
+            END
+        END
+    end
+
+    func getNode(x, y)
+        IF x < 0 or x >= self.width  THEN return nil END
+        IF y < 0 or y >= self.height THEN return nil END
+        return self.nodes[y * self.width + x + 1]
+    end
+
+    func setWalkable(x, y, walkable)
+        var node = self.getNode(x, y)
+        IF node != nil THEN node.walkable = walkable END
+        return self
+    end
+
+    func setCost(x, y, cost)
+        var node = self.getNode(x, y)
+        IF node != nil THEN node.cost = cost END
+        return self
+    end
+
+    func worldToGrid(wx, wy)
+        var gx = floor(wx / self.cellSize)
+        var gy = floor(wy / self.cellSize)
+        var pt = Vec2()
+        pt.x = gx  pt.y = gy
+        return pt
+    end
+
+    func gridToWorld(gx, gy)
+        var wx = gx * self.cellSize + self.cellSize / 2
+        var wy = gy * self.cellSize + self.cellSize / 2
+        var pt = Vec2()
+        pt.x = wx  pt.y = wy
+        return pt
+    end
+
+    func getNeighbors(node)
+        var neighbors = ArrayList()
+        var dirs = Array(
+            Array(-1,0), Array(1,0), Array(0,-1), Array(0,1)
+        )
+        IF self.allowDiag THEN
+            push(dirs, Array(-1,-1))
+            push(dirs, Array(1,-1))
+            push(dirs, Array(-1,1))
+            push(dirs, Array(1,1))
+        END
+        FOR i = 1, len(dirs) DO
+            var d  = dirs[i]
+            var nx = node.x + d[1]
+            var ny = node.y + d[2]
+            var n  = self.getNode(nx, ny)
+            IF n != nil and n.walkable THEN
+                neighbors.push(n)
+            END
+        END
+        return neighbors
+    end
+
+    func resetAll()
+        FOR i = 1, len(self.nodes) DO
+            self.nodes[i].reset()
+        END
+    end
+
+    func setRect(x, y, w, h, walkable)
+        FOR gy = y, y + h - 1 DO
+            FOR gx = x, x + w - 1 DO
+                self.setWalkable(gx, gy, walkable)
+            END
+        END
+        return self
+    end
+
+    func isWalkable(wx, wy)
+        var gp   = self.worldToGrid(wx, wy)
+        var node = self.getNode(gp.x, gp.y)
+        IF node == nil THEN return false END
+        return node.walkable
+    end
+
+    func toString()
+        return f"NavGrid({self.width}x{self.height} cell={self.cellSize})"
+    end
+end
+
+-- ============================================================
+-- A* PATHFINDER
+-- ============================================================
+
+Class AStar
+    var grid        = nil
+    var maxNodes    = 10000    -- safety limit
+
+    func init(navGrid)
+        self.grid = navGrid
+    end
+
+    func heuristic(a, b)
+        var dx = abs(a.x - b.x)
+        var dy = abs(a.y - b.y)
+        IF self.grid.allowDiag THEN
+            -- octile distance
+            return max(dx, dy) + (self.grid.diagCost - 1) * min(dx, dy)
+        END
+        return dx + dy  -- manhattan
+    end
+
+    func moveCost(from, to)
+        var dx   = abs(to.x - from.x)
+        var dy   = abs(to.y - from.y)
+        var diag = dx == 1 and dy == 1
+        IF diag THEN
+            return self.grid.diagCost * to.cost
+        END
+        return 1.0 * to.cost
+    end
+
+    func findPath(startX, startY, goalX, goalY)
+        self.grid.resetAll()
+
+        var startNode = self.grid.getNode(startX, startY)
+        var goalNode  = self.grid.getNode(goalX,  goalY)
+
+        IF startNode == nil or goalNode == nil THEN return nil END
+        IF not goalNode.walkable THEN return nil END
+        IF startX == goalX and startY == goalY THEN
+            var path = ArrayList()
+            path.push(startNode)
+            return path
+        END
+
+        var openList   = ArrayList()
+        var nodesVisited = 0
+
+        startNode.g      = 0
+        startNode.h      = self.heuristic(startNode, goalNode)
+        startNode.f      = startNode.h
+        startNode.inOpen = true
+        openList.push(startNode)
+
+        WHILE not openList.isEmpty() DO
+            nodesVisited += 1
+            IF nodesVisited > self.maxNodes THEN return nil END
+
+            -- find node with lowest f
+            var current  = openList.get(1)
+            var bestIdx  = 1
+            FOR i = 2, openList.size DO
+                var n = openList.get(i)
+                IF n.f < current.f or
+                   (n.f == current.f and n.h < current.h) THEN
+                    current = n
+                    bestIdx = i
+                END
+            END
+
+            -- check goal
+            IF current.x == goalNode.x and current.y == goalNode.y THEN
+                return self.reconstructPath(current)
+            END
+
+            -- move to closed
+            openList.removeAt(bestIdx)
+            current.inOpen   = false
+            current.inClosed = true
+
+            -- process neighbors
+            var neighbors = self.grid.getNeighbors(current)
+            FOR i = 1, neighbors.size DO
+                var neighbor = neighbors.get(i)
+                IF neighbor.inClosed THEN
+                    -- skip
+                ELSE
+                    var tentativeG = current.g + self.moveCost(current, neighbor)
+                    IF not neighbor.inOpen THEN
+                        neighbor.g      = tentativeG
+                        neighbor.h      = self.heuristic(neighbor, goalNode)
+                        neighbor.f      = neighbor.g + neighbor.h
+                        neighbor.parent = current
+                        neighbor.inOpen = true
+                        openList.push(neighbor)
+                    ELSEIF tentativeG < neighbor.g THEN
+                        neighbor.g      = tentativeG
+                        neighbor.f      = neighbor.g + neighbor.h
+                        neighbor.parent = current
+                    END
+                END
+            END
+        END
+
+        return nil  -- no path found
+    end
+
+    func reconstructPath(goalNode)
+        var path    = ArrayList()
+        var current = goalNode
+        WHILE current != nil DO
+            path.push(current)
+            current = current.parent
+        END
+        return path.reverse()
+    end
+
+    func findWorldPath(startWX, startWY, goalWX, goalWY)
+        var sg = self.grid.worldToGrid(startWX, startWY)
+        var gg = self.grid.worldToGrid(goalWX,  goalWY)
+        var nodePath = self.findPath(sg.x, sg.y, gg.x, gg.y)
+        IF nodePath == nil THEN return nil END
+        var worldPath = ArrayList()
+        FOR i = 1, nodePath.size DO
+            var node = nodePath.get(i)
+            var wp   = self.grid.gridToWorld(node.x, node.y)
+            worldPath.push(wp)
+        END
+        return worldPath
+    end
+
+    func toString()
+        return f"AStar[grid={self.grid.width}x{self.grid.height}]"
+    end
+end
+
+-- ============================================================
+-- FLOW FIELD -- efficient pathfinding for many agents
+-- ============================================================
+
+Class FlowField
+    var grid      = nil
+    var goalX     = 0
+    var goalY     = 0
+    var field     = nil    -- direction vectors per cell
+    var costs     = nil    -- integration field (cost to goal)
+    var computed  = false
+
+    func init(navGrid)
+        self.grid     = navGrid
+        self.field    = Array()
+        self.costs    = Array()
+        self.computed = false
+        var total = navGrid.width * navGrid.height
+        FOR i = 1, total DO
+            push(self.field, Vec2())
+            push(self.costs, 1e9)
+        END
+    end
+
+    func idx(x, y)
+        return y * self.grid.width + x + 1
+    end
+
+    func compute(goalX, goalY)
+        self.goalX    = goalX
+        self.goalY    = goalY
+        self.computed = false
+
+        -- reset costs
+        var total = self.grid.width * self.grid.height
+        FOR i = 1, total DO
+            self.costs[i] = 1e9
+        END
+
+        var goalNode = self.grid.getNode(goalX, goalY)
+        IF goalNode == nil THEN return END
+
+        -- Dijkstra from goal outward
+        var open = ArrayList()
+        self.costs[self.idx(goalX, goalY)] = 0
+        open.push(goalNode)
+
+        WHILE not open.isEmpty() DO
+            -- find lowest cost
+            var best    = open.get(1)
+            var bestIdx = 1
+            var bestCost = self.costs[self.idx(best.x, best.y)]
+            FOR i = 2, open.size DO
+                var n    = open.get(i)
+                var cost = self.costs[self.idx(n.x, n.y)]
+                IF cost < bestCost THEN
+                    best = n  bestIdx = i  bestCost = cost
+                END
+            END
+            open.removeAt(bestIdx)
+
+            var neighbors = self.grid.getNeighbors(best)
+            FOR i = 1, neighbors.size DO
+                var nb   = neighbors.get(i)
+                var ni   = self.idx(nb.x, nb.y)
+                var newC = bestCost + nb.cost
+                IF newC < self.costs[ni] THEN
+                    self.costs[ni] = newC
+                    open.push(nb)
+                END
+            END
+        END
+
+        -- compute direction vectors
+        FOR y = 0, self.grid.height - 1 DO
+            FOR x = 0, self.grid.width - 1 DO
+                var node = self.grid.getNode(x, y)
+                IF node == nil or not node.walkable THEN
+                    -- skip
+                ELSE
+                    var bestDir  = Vec2()
+                    var bestCostN = self.costs[self.idx(x, y)]
+                    var neighbors = self.grid.getNeighbors(node)
+                    FOR i = 1, neighbors.size DO
+                        var nb = neighbors.get(i)
+                        var nc = self.costs[self.idx(nb.x, nb.y)]
+                        IF nc < bestCostN THEN
+                            bestCostN = nc
+                            bestDir.x = nb.x - x
+                            bestDir.y = nb.y - y
+                        END
+                    END
+                    self.field[self.idx(x, y)] = bestDir
+                END
+            END
+        END
+        self.computed = true
+    end
+
+    func getDirection(worldX, worldY)
+        IF not self.computed THEN return Vec2() END
+        var gp = self.grid.worldToGrid(worldX, worldY)
+        IF gp.x < 0 or gp.x >= self.grid.width  THEN return Vec2() END
+        IF gp.y < 0 or gp.y >= self.grid.height THEN return Vec2() END
+        var dir = self.field[self.idx(gp.x, gp.y)]
+        var len = sqrt(dir.x * dir.x + dir.y * dir.y)
+        IF len < 0.001 THEN return Vec2() END
+        var n = Vec2()
+        n.x = dir.x / len
+        n.y = dir.y / len
+        return n
+    end
+
+    func getCost(worldX, worldY)
+        var gp = self.grid.worldToGrid(worldX, worldY)
+        IF gp.x < 0 or gp.x >= self.grid.width  THEN return 1e9 END
+        IF gp.y < 0 or gp.y >= self.grid.height THEN return 1e9 END
+        return self.costs[self.idx(gp.x, gp.y)]
+    end
+
+    func isComputed() return self.computed end
+
+    func toString()
+        return f"FlowField[goal=({self.goalX},{self.goalY}) computed={self.computed}]"
+    end
+end

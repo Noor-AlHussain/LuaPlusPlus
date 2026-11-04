@@ -1,0 +1,3 @@
+-- expect: LPP1003 line=3
+func f(a, b, c) return a end
+f(1,,2)

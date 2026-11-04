@@ -1,0 +1,9 @@
+-- expect: LPP1005 line=4
+-- expect: LPP1005 line=9
+func area(w, h)
+  var = w * h
+  PRINT "computing"
+  return w * h
+end
+PRINT area(2, 3)
+var = 7

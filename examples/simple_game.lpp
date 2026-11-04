@@ -1,0 +1,55 @@
+-- Lua++ Simple Game
+-- Copyright 2025-2026 Noor AlHussain -- MIT License
+
+Class Enemy
+    var name   = "Goblin"
+    var health = 50
+    var damage = 10
+    var reward = 100
+
+    func attack(target)
+        target.health = target.health - self.damage
+        PRINT(f"{self.name} attacks! Target HP: {target.health}")
+    end
+
+    func takeDamage(amount)
+        self.health = self.health - amount
+        PRINT(f"{self.name} takes {amount} damage. HP: {self.health}")
+    end
+end
+
+Class Player
+    var name    = "Hero"
+    var health  = 100
+    var attack  = 25
+    var defense = 5
+    var score   = 0
+
+    func strike(enemy)
+        enemy:takeDamage(self.attack)
+        IF enemy.health <= 0 THEN
+            self.score = self.score + 100
+            PRINT(f"{enemy.name} defeated! Score: {self.score}")
+        END
+    end
+end
+
+on "battle.start" do
+    PRINT("=== Battle Begin ===")
+end
+
+on "battle.end" do
+    PRINT("=== Battle Over ===")
+end
+
+emit "battle.start"
+
+var hero  = Player()
+var enemy = Enemy()
+
+hero:strike(enemy)
+enemy:attack(hero)
+hero:strike(enemy)
+
+emit "battle.end"
+PRINT(f"Final score: {hero.score}")

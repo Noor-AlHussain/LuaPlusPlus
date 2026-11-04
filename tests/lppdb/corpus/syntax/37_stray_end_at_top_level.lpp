@@ -1,0 +1,4 @@
+-- expect: LPP1007 line=3
+PRINT 1
+end
+PRINT 2

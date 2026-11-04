@@ -1,0 +1,64 @@
+-- Span fixture: every syntactic form the parser can build, so that
+-- run_spans.sh measures each node type. It is parsed, never run.
+const LIMIT = 10
+var a = 1
+var s = f"x={a} y={a + 1}"
+func variadic(first, ...)
+    return select("#", ...)
+end
+func Base.shared() return 1 end
+Class Base
+  var n = 0
+  func hello() return "hi" end
+  static func make() return Base() end
+end
+Class Child extends Base
+  constructor(x)
+    super.hello()
+    self.n = x
+  end
+  func hello() return super.hello() end
+end
+var o = nil
+var maybe = o?.field
+var piped = 5 |> variadic
+var fallback = o ?? 7
+var t = { 1, 2, k = 3, [4] = 5 }
+var tern = a > 0 ? "pos" : "neg"
+var viaif = IF a THEN 1 ELSE 2 END
+var zf = (a).b
+var zc = (a):go()
+var zi = (a)[1]
+var zk = (a)(1)
+var zn = (a) ?? 7
+var zp = (a) |> variadic
+var zm = (a + 1) * (a - 1) / (a)
+once "ready" do PRINT("once") end
+on "tick" do PRINT("tick") end
+emit "tick"
+async func later() return 1 end
+inline func fast(x) return x * 2 end
+var m = require("math")
+import "mod"
+enum Color
+  Red
+  Green = 5
+end
+match a
+  case 1 -> PRINT("one")
+  case _ -> PRINT("other")
+  default PRINT("dflt")
+end
+for i = 1, 10, 2 do PRINT(i) end
+for k, v in pairs(t) do PRINT(k) end
+while a < 3 do a = a + 1 end
+repeat a = a - 1 until a <= 0
+if a then PRINT(1) elseif o then PRINT(2) else PRINT(3) end
+do PRINT("block") end
+var mix = (-a) + (#t) + 2 ^ 3 ^ 2 + a // 2 + a % 2
+var neg = not a
+var cat = a .. "x"
+t.x = 1
+t["y"] = 2
+t:method()
+return a

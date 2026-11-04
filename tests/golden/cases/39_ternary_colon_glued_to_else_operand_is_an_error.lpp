@@ -1,0 +1,5 @@
+var hot = true
+var a = 1
+var b = 2
+var r = hot ? a:b
+PRINT r

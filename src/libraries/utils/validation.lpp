@@ -1,0 +1,432 @@
+-- utils/validation.lpp
+-- Lua++ Data Validation / Schema Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available strings: strlen,strsub,strupper,strlower,strfind,
+--   strformat, plus raw tostring/tonumber
+--
+-- Self-contained by design (no cross-file `require`), matching this
+-- stdlib's existing convention of every file being independently
+-- runnable/testable on its own. Useful for validating save data
+-- (before trusting it -- see utils/save.lpp), network payloads
+-- (before acting on them -- see networking/rpc.lpp), or plain user
+-- input, with a plain-table `{fieldName = value, ...}` as the data
+-- being checked.
+--
+-- Deliberately NOT a full JSON-Schema clone: no nested sub-schemas,
+-- no regex (this project's string surface has no pattern matching --
+-- see utils/string.lpp), no array-of-typed-items validation. Just the
+-- field-level rules that cover the large majority of real validation
+-- needs: required/optional, type, numeric range, string length,
+-- allowed-value sets, and an escape hatch (a custom predicate
+-- function) for anything else.
+--
+-- Classes:
+--   SchemaField -- one field's validation rules, built fluently
+--   Schema      -- a named collection of SchemaFields; validate(data) -> ValidationResult
+--   Validator   -- static reusable predicate helpers for use inside customFn
+
+-- ============================================================
+-- SCHEMAFIELD -- one field's rules
+-- ============================================================
+
+Class SchemaField
+    var name = ""
+    var requiredFlag = true
+    var expectedType = nil    -- nil means "no type check"; else "number"/"string"/"boolean"/"table"
+    var minValue = nil
+    var maxValue = nil
+    var minLength = nil
+    var maxLength = nil
+    var allowedValues = nil    -- Array, or nil for "no restriction"
+    var customFn = nil          -- func(value) -> true, or a string error message on failure
+
+    constructor(name)
+        self.name = name or ""
+        self.requiredFlag = true
+    end
+
+    func isRequired(flag)
+        self.requiredFlag = flag
+        return self
+    end
+
+    func optional()
+        self.requiredFlag = false
+        return self
+    end
+
+    func ofType(typeName)
+        self.expectedType = typeName
+        return self
+    end
+
+    func range(minV, maxV)
+        self.minValue = minV
+        self.maxValue = maxV
+        return self
+    end
+
+    func length(minL, maxL)
+        self.minLength = minL
+        self.maxLength = maxL
+        return self
+    end
+
+    func oneOf(values)
+        self.allowedValues = values
+        return self
+    end
+
+    func custom(fn)
+        self.customFn = fn
+        return self
+    end
+
+    -- Runs every configured rule against `value` (which is never nil
+    -- here -- absence is handled one level up by Schema:validate(),
+    -- since "is this field present at all" is a different question
+    -- from "is this field's value valid"). Returns an Array() of
+    -- error message strings (empty if `value` passes every rule).
+    func _checkValue(value)
+        var errors = Array()
+
+        if self.expectedType != nil then
+            if typeof(value) != self.expectedType then
+                errors:push(f"expected type '{self.expectedType}', got '{typeof(value)}'")
+                return errors  -- further checks (range/length/etc) assume the right type; bail here
+            end
+        end
+
+        if self.minValue != nil and value < self.minValue then
+            errors:push(f"must be >= {self.minValue}, got {value}")
+        end
+        if self.maxValue != nil and value > self.maxValue then
+            errors:push(f"must be <= {self.maxValue}, got {value}")
+        end
+
+        if self.minLength != nil and strlen(value) < self.minLength then
+            errors:push(f"must be at least {self.minLength} characters long")
+        end
+        if self.maxLength != nil and strlen(value) > self.maxLength then
+            errors:push(f"must be at most {self.maxLength} characters long")
+        end
+
+        if self.allowedValues != nil then
+            var found = false
+            var i = 1
+            var n = self.allowedValues:len()
+            WHILE i <= n DO
+                if self.allowedValues:get(i) == value then found = true end
+                i += 1
+            END
+            if not found then
+                errors:push(f"value is not one of the allowed options")
+            end
+        end
+
+        if self.customFn != nil then
+            var outcome = self.customFn(value)
+            if outcome != true then
+                -- outcome is expected to be an error-message string in
+                -- the failure case; fall back to a generic message if
+                -- a customFn returns some other falsy, non-string value.
+                if typeof(outcome) == "string" then
+                    errors:push(outcome)
+                else
+                    errors:push("failed custom validation")
+                end
+            end
+        end
+
+        return errors
+    end
+end
+
+-- ============================================================
+-- SCHEMA -- a named collection of SchemaFields
+-- ============================================================
+
+Class Schema
+    var name = ""
+    var fields = nil   -- Array of SchemaField
+
+    constructor(name)
+        self.name = name or "schema"
+        self.fields = Array()
+    end
+
+    -- Creates, registers, and returns a new SchemaField for
+    -- `fieldName` -- intended to be chained directly:
+    -- `schema:field("age"):ofType("number"):range(0, 150)`.
+    func field(fieldName)
+        var f = SchemaField(fieldName)
+        self.fields:push(f)
+        return f
+    end
+
+    -- Validates `data` (a plain table) against every registered
+    -- field's rules, collecting EVERY failure across every field
+    -- (not stopping at the first) -- important for showing a user
+    -- every problem with a form at once, rather than one error per
+    -- submit attempt. Returns {valid=bool, errors=Array of
+    -- {field=, message=}}.
+    func validate(data)
+        var allErrors = Array()
+
+        var i = 1
+        var n = self.fields:len()
+        WHILE i <= n DO
+            var f = self.fields:get(i)
+            var value = data[f.name]
+
+            if value == nil then
+                if f.requiredFlag then
+                    allErrors:push({field = f.name, message = "is required"})
+                end
+                -- an absent optional field skips every other rule
+            else
+                var fieldErrors = f:_checkValue(value)
+                var j = 1
+                var m = fieldErrors:len()
+                WHILE j <= m DO
+                    allErrors:push({field = f.name, message = fieldErrors:get(j)})
+                    j += 1
+                END
+            end
+
+            i += 1
+        END
+
+        return {valid = allErrors:len() == 0, errors = allErrors}
+    end
+end
+
+-- ============================================================
+-- VALIDATOR -- static reusable predicate helpers (for use in customFn)
+-- ============================================================
+
+Class Validator
+    static func isNonEmptyString(value)
+        if typeof(value) != "string" then return "must be a string" end
+        if strlen(value) == 0 then return "must not be empty" end
+        return true
+    end
+
+    static func isPositiveNumber(value)
+        if typeof(value) != "number" then return "must be a number" end
+        if value <= 0 then return "must be positive" end
+        return true
+    end
+
+    static func isNonNegativeNumber(value)
+        if typeof(value) != "number" then return "must be a number" end
+        if value < 0 then return "must not be negative" end
+        return true
+    end
+
+    -- A pragmatic, non-regex "looks like an email" check: must
+    -- contain exactly one "@", with at least one character before it
+    -- and at least one "." after it. Not RFC-5322-correct (nothing
+    -- without real regex support is), but catches the overwhelming
+    -- majority of typos/garbage input.
+    static func looksLikeEmail(value)
+        if typeof(value) != "string" then return "must be a string" end
+        var atPos = val_findFrom(value, "@", 1)
+        if atPos == nil or atPos == 1 then return "must contain '@' with text before it" end
+        var secondAt = val_findFrom(value, "@", atPos + 1)
+        if secondAt != nil then return "must contain exactly one '@'" end
+        var dotPos = val_findFrom(value, ".", atPos + 1)
+        if dotPos == nil then return "must contain a '.' after the '@'" end
+        return true
+    end
+end
+
+func val_findFrom(s, needle, fromIdx)
+    var n = strlen(s)
+    var i = fromIdx
+    WHILE i <= n DO
+        if strsub(s, i, i) == needle then return i end
+        i += 1
+    END
+    return nil
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func val_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func val_run_tests()
+    PRINT "=== utils/validation.lpp self-tests ==="
+
+    -- Test 1: a missing required field produces an error
+    var s1 = Schema("test1")
+    s1:field("name"):ofType("string")
+    var r1 = s1:validate({})
+    val_check("a missing required field fails validation",
+        not r1.valid and r1.errors:len() == 1 and r1.errors:get(1).field == "name")
+
+    -- Test 2: a present required field passes (when it satisfies its rules)
+    var r2 = s1:validate({name = "Sam"})
+    val_check("a present, valid required field passes",
+        r2.valid and r2.errors:len() == 0)
+
+    -- Test 3: a missing OPTIONAL field does not produce an error
+    var s3 = Schema("test3")
+    s3:field("nickname"):optional():ofType("string")
+    var r3 = s3:validate({})
+    val_check("a missing optional field does not fail validation", r3.valid)
+
+    -- Test 4: type check passes for a matching type
+    var s4 = Schema("test4")
+    s4:field("age"):ofType("number")
+    var r4 = s4:validate({age = 25})
+    val_check("a field matching its declared type passes", r4.valid)
+
+    -- Test 5: type check fails for a mismatched type
+    var r5 = s4:validate({age = "twenty-five"})
+    val_check("a field NOT matching its declared type fails",
+        not r5.valid and r5.errors:get(1).field == "age")
+
+    -- Test 6: numeric range passes within bounds
+    var s6 = Schema("test6")
+    s6:field("score"):ofType("number"):range(0, 100)
+    var r6 = s6:validate({score = 50})
+    val_check("a number within its range passes", r6.valid)
+
+    -- Test 7: numeric range fails below the minimum
+    var r7 = s6:validate({score = -5})
+    val_check("a number below its minimum fails", not r7.valid)
+
+    -- Test 8: numeric range fails above the maximum
+    var r8 = s6:validate({score = 150})
+    val_check("a number above its maximum fails", not r8.valid)
+
+    -- Test 9: string length passes within bounds
+    var s9 = Schema("test9")
+    s9:field("username"):ofType("string"):length(3, 12)
+    var r9 = s9:validate({username = "kael"})
+    val_check("a string within its length range passes", r9.valid)
+
+    -- Test 10: string length fails when too short
+    var r10 = s9:validate({username = "ab"})
+    val_check("a string shorter than minLength fails", not r10.valid)
+
+    -- Test 11: string length fails when too long
+    var r11 = s9:validate({username = "wayyyyytoolongusername"})
+    val_check("a string longer than maxLength fails", not r11.valid)
+
+    -- Test 12: oneOf passes for an allowed value
+    var s12 = Schema("test12")
+    s12:field("difficulty"):ofType("string"):oneOf(Array("easy", "normal", "hard"))
+    var r12 = s12:validate({difficulty = "normal"})
+    val_check("a value in the allowed set passes", r12.valid)
+
+    -- Test 13: oneOf fails for a disallowed value
+    var r13 = s12:validate({difficulty = "nightmare"})
+    val_check("a value not in the allowed set fails", not r13.valid)
+
+    -- Test 14: a passing custom validator produces no error
+    var s14 = Schema("test14")
+    s14:field("evenNumber"):ofType("number"):custom(func(v)
+        if v - floor(v / 2) * 2 == 0 then return true end
+        return "must be an even number"
+    end)
+    var r14 = s14:validate({evenNumber = 4})
+    val_check("a value passing its custom validator passes", r14.valid)
+
+    -- Test 15: a failing custom validator surfaces its specific error message
+    var r15 = s14:validate({evenNumber = 5})
+    val_check("a value failing its custom validator surfaces the custom message",
+        not r15.valid and r15.errors:get(1).message == "must be an even number")
+
+    -- Test 16: multiple fields are ALL checked, collecting every error (not stopping at the first)
+    var s16 = Schema("test16")
+    s16:field("name"):ofType("string")
+    s16:field("age"):ofType("number"):range(0, 150)
+    var r16 = s16:validate({age = -10})  -- name missing AND age out of range
+    val_check("validation collects errors from every field, not just the first",
+        r16.errors:len() == 2)
+
+    -- Test 17: a fully valid multi-field payload reports valid=true with zero errors
+    var r17 = s16:validate({name = "Rex", age = 30})
+    val_check("a fully valid multi-field payload passes with no errors",
+        r17.valid and r17.errors:len() == 0)
+
+    -- Test 18: Validator.isNonEmptyString
+    val_check("isNonEmptyString accepts a non-empty string",
+        Validator.isNonEmptyString("hello") == true)
+    val_check("isNonEmptyString rejects an empty string",
+        Validator.isNonEmptyString("") != true)
+    val_check("isNonEmptyString rejects a non-string",
+        Validator.isNonEmptyString(42) != true)
+
+    -- Test 19: Validator.isPositiveNumber
+    val_check("isPositiveNumber accepts a positive number",
+        Validator.isPositiveNumber(5) == true)
+    val_check("isPositiveNumber rejects zero", Validator.isPositiveNumber(0) != true)
+    val_check("isPositiveNumber rejects a negative number",
+        Validator.isPositiveNumber(-5) != true)
+
+    -- Test 20: Validator.isNonNegativeNumber allows zero (unlike isPositiveNumber)
+    val_check("isNonNegativeNumber accepts zero",
+        Validator.isNonNegativeNumber(0) == true)
+    val_check("isNonNegativeNumber rejects a negative number",
+        Validator.isNonNegativeNumber(-1) != true)
+
+    -- Test 21: Validator.looksLikeEmail accepts a plausible address
+    val_check("looksLikeEmail accepts a plausible address",
+        Validator.looksLikeEmail("player@example.com") == true)
+
+    -- Test 22: Validator.looksLikeEmail rejects obviously-wrong input
+    val_check("looksLikeEmail rejects a string with no '@'",
+        Validator.looksLikeEmail("not-an-email") != true)
+    val_check("looksLikeEmail rejects a string with no '.' after the '@'",
+        Validator.looksLikeEmail("player@localhost") != true)
+    val_check("looksLikeEmail rejects a string starting with '@'",
+        Validator.looksLikeEmail("@example.com") != true)
+    val_check("looksLikeEmail rejects a string with two '@' characters",
+        Validator.looksLikeEmail("a@b@example.com") != true)
+
+    -- Test 23: a field with no expectedType set accepts any type
+    var s23 = Schema("test23")
+    s23:field("anything")
+    var r23a = s23:validate({anything = 42})
+    var r23b = s23:validate({anything = "text"})
+    var r23c = s23:validate({anything = true})
+    val_check("a field with no declared type accepts a number",
+        r23a.valid)
+    val_check("a field with no declared type accepts a string",
+        r23b.valid)
+    val_check("a field with no declared type accepts a boolean",
+        r23c.valid)
+
+    -- Test 24: boolean type checking works correctly
+    var s24 = Schema("test24")
+    s24:field("active"):ofType("boolean")
+    var r24Pass = s24:validate({active = true})
+    var r24Fail = s24:validate({active = "yes"})
+    val_check("boolean type check accepts an actual boolean", r24Pass.valid)
+    val_check("boolean type check rejects a string standing in for a boolean",
+        not r24Fail.valid)
+
+    -- Test 25: Schema:field() returns the SchemaField itself for fluent chaining
+    var s25 = Schema("test25")
+    var chained = s25:field("level"):ofType("number"):range(1, 99):isRequired(true)
+    val_check("Schema:field() supports fluent method chaining",
+        chained.expectedType == "number" and chained.minValue == 1 and chained.maxValue == 99)
+
+    PRINT "=== All utils/validation.lpp tests passed ==="
+end
+
+if __MAIN__ then val_run_tests() end

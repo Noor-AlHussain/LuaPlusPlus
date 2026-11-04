@@ -1,0 +1,498 @@
+-- Lua++ Gravity and Forces Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 06 -- physics/gravity.lpp
+--
+-- Gravity systems, force fields, constraints, springs
+
+-- ============================================================
+-- GRAVITY FIELD -- configurable gravity for world regions
+-- ============================================================
+
+Class GravityField
+    var x         = 0
+    var y         = 0
+    var width     = 0
+    var height    = 0
+    var gx        = 0
+    var gy        = 980      -- pixels per second^2
+    var isGlobal  = true
+    var falloff   = false
+    var radius    = 0
+    var strength  = 980
+    var active    = true
+    var tag       = "gravity"
+
+    func init(grav_x, grav_y)
+        self.gx       = grav_x ?? 0
+        self.gy       = grav_y ?? 980
+        self.isGlobal = true
+        self.active   = true
+    end
+
+    func setGlobal(gvx, gvy)
+        self.gx       = gvx
+        self.gy       = gvy
+        self.isGlobal = true
+        return self
+    end
+
+    func setRegion(rx, ry, rw, rh, gvx, gvy)
+        self.x        = rx
+        self.y        = ry
+        self.width    = rw
+        self.height   = rh
+        self.gx       = gvx
+        self.gy       = gvy
+        self.isGlobal = false
+        return self
+    end
+
+    func setRadial(cx, cy, r, str)
+        self.x        = cx
+        self.y        = cy
+        self.radius   = r
+        self.strength = str ?? 980
+        self.falloff  = true
+        self.isGlobal = false
+        return self
+    end
+
+    func applyTo(body)
+        IF not self.active THEN return END
+        IF self.isGlobal THEN
+            body.applyForce(
+                self.gx * body.mass * body.gravityScale,
+                self.gy * body.mass * body.gravityScale
+            )
+            return
+        END
+        IF self.falloff THEN
+            var dx   = self.x - body.x
+            var dy   = self.y - body.y
+            var dist = sqrt(dx * dx + dy * dy)
+            IF dist > self.radius or dist < 0.001 THEN return END
+            var force = self.strength * body.mass / (dist * dist)
+            var nx    = dx / dist
+            var ny    = dy / dist
+            body.applyForce(nx * force, ny * force)
+            return
+        END
+        -- regional gravity
+        IF body.x >= self.x and body.x <= self.x + self.width and
+           body.y >= self.y and body.y <= self.y + self.height THEN
+            body.applyForce(
+                self.gx * body.mass,
+                self.gy * body.mass
+            )
+        END
+    end
+
+    func toString()
+        return f"GravityField(gx={self.gx} gy={self.gy})"
+    end
+end
+
+-- ============================================================
+-- SPRING -- spring force between two bodies or a body and anchor
+-- ============================================================
+
+Class Spring
+    var bodyA       = nil
+    var bodyB       = nil
+    var anchorX     = 0
+    var anchorY     = 0
+    var restLength  = 100
+    var stiffness   = 200
+    var damping     = 10
+    var active      = true
+    var maxForce    = 10000
+    var breakForce  = 0      -- 0 = never breaks
+    var broken      = false
+
+    func init(a, b, rest, k, d)
+        self.bodyA      = a
+        self.bodyB      = b
+        self.restLength = rest ?? 100
+        self.stiffness  = k    ?? 200
+        self.damping    = d    ?? 10
+        self.broken     = false
+    end
+
+    func initAnchor(body, ax, ay, rest, k, d)
+        self.bodyA      = body
+        self.bodyB      = nil
+        self.anchorX    = ax   ?? 0
+        self.anchorY    = ay   ?? 0
+        self.restLength = rest ?? 100
+        self.stiffness  = k    ?? 200
+        self.damping    = d    ?? 10
+        self.broken     = false
+    end
+
+    func update()
+        IF not self.active or self.broken THEN return END
+        IF self.bodyA == nil THEN return END
+
+        var bx = self.bodyB != nil ? self.bodyB.x : self.anchorX
+        var by = self.bodyB != nil ? self.bodyB.y : self.anchorY
+
+        var dx   = bx - self.bodyA.x
+        var dy   = by - self.bodyA.y
+        var dist = sqrt(dx * dx + dy * dy)
+        IF dist < 0.001 THEN return END
+
+        var nx = dx / dist
+        var ny = dy / dist
+
+        -- Hooke's law: F = -k * (dist - rest)
+        var extension = dist - self.restLength
+        var springF   = self.stiffness * extension
+
+        -- Damping: F_damp = -d * v_relative_dot_normal
+        var relVx = IF self.bodyB != nil THEN self.bodyB.vx - self.bodyA.vx ELSE -self.bodyA.vx END
+        var relVy = IF self.bodyB != nil THEN self.bodyB.vy - self.bodyA.vy ELSE -self.bodyA.vy END
+        var relV  = relVx * nx + relVy * ny
+        var dampF = self.damping * relV
+
+        var totalF = springF + dampF
+        IF self.maxForce > 0 THEN
+            totalF = MathUtils.clamp(totalF, -self.maxForce, self.maxForce)
+        END
+
+        -- Check break
+        IF self.breakForce > 0 and abs(totalF) > self.breakForce THEN
+            self.broken = true
+            return
+        END
+
+        self.bodyA.applyForce( nx * totalF,  ny * totalF)
+        IF self.bodyB != nil THEN
+            self.bodyB.applyForce(-nx * totalF, -ny * totalF)
+        END
+    end
+
+    func currentLength()
+        IF self.bodyA == nil THEN return 0 END
+        var bx = self.bodyB != nil ? self.bodyB.x : self.anchorX
+        var by = self.bodyB != nil ? self.bodyB.y : self.anchorY
+        var dx = bx - self.bodyA.x
+        var dy = by - self.bodyA.y
+        return sqrt(dx * dx + dy * dy)
+    end
+
+    func extension()
+        return self.currentLength() - self.restLength
+    end
+
+    func isBroken() return self.broken end
+
+    func toString()
+        return f"Spring(k={self.stiffness} d={self.damping} rest={self.restLength})"
+    end
+end
+
+-- ============================================================
+-- DRAG FORCE -- air/fluid resistance
+-- ============================================================
+
+Class DragForce
+    var linear    = 0.1    -- linear drag coefficient
+    var quadratic = 0.01   -- quadratic (velocity squared) drag
+    var fluidDensity = 1.2 -- air = 1.2, water = 1000
+    var dragCoeff    = 0.5
+    var area         = 1.0 -- cross-sectional area
+
+    func init(lin, quad)
+        self.linear    = lin  ?? 0.1
+        self.quadratic = quad ?? 0.01
+    end
+
+    func applyTo(body)
+        var speed = body.speed()
+        IF speed < 0.001 THEN return END
+        var nx = -body.vx / speed
+        var ny = -body.vy / speed
+        -- F_drag = 0.5 * rho * Cd * A * v^2
+        var dragMag = 0.5 * self.fluidDensity * self.dragCoeff *
+                      self.area * speed * speed * self.quadratic
+        dragMag = dragMag + speed * self.linear
+        body.applyForce(nx * dragMag, ny * dragMag)
+    end
+
+    func toString()
+        return f"DragForce(lin={self.linear} quad={self.quadratic})"
+    end
+end
+
+-- ============================================================
+-- BUOYANCY -- fluid buoyancy force
+-- ============================================================
+
+Class Buoyancy
+    var fluidY      = 0       -- surface Y of fluid
+    var fluidDensity = 1000   -- kg/m^3, water=1000
+    var fluidDragLin  = 2.0
+    var fluidDragQuad = 0.1
+    var active = true
+
+    func init(surfaceY, density)
+        self.fluidY       = surfaceY ?? 0
+        self.fluidDensity = density  ?? 1000
+    end
+
+    func applyTo(body, shapeRadius)
+        IF not self.active THEN return END
+        var r   = shapeRadius ?? 10
+        -- Fraction of body submerged
+        var top = body.y - r
+        var bot = body.y + r
+        IF top >= self.fluidY THEN return END  -- fully above water
+        var submerged = 0
+        IF bot <= self.fluidY THEN
+            submerged = 1   -- fully submerged
+        ELSE
+            submerged = (self.fluidY - top) / (2 * r)
+        END
+        -- Buoyancy force: F = rho * g * V * submerged
+        var volume   = PI * r * r  -- 2D area as volume approximation
+        var buoyF    = self.fluidDensity * 9.8 * volume * submerged
+        body.applyForce(0, -buoyF)
+        -- Fluid drag
+        IF submerged > 0 THEN
+            var speed = body.speed()
+            IF speed > 0.001 THEN
+                var dragF = (self.fluidDragLin * speed +
+                             self.fluidDragQuad * speed * speed) * submerged
+                body.applyForce(-body.vx / speed * dragF,
+                                -body.vy / speed * dragF)
+            END
+        END
+    end
+
+    func toString()
+        return f"Buoyancy(y={self.fluidY} rho={self.fluidDensity})"
+    end
+end
+
+-- ============================================================
+-- WIND FORCE -- directional wind with turbulence
+-- ============================================================
+
+Class WindForce
+    var dirX      = 1
+    var dirY      = 0
+    var strength  = 100
+    var turbulence = 0.1
+    var active    = true
+
+    func init(dx, dy, str)
+        self.dirX     = dx  ?? 1
+        self.dirY     = dy  ?? 0
+        self.strength = str ?? 100
+    end
+
+    func applyTo(body)
+        IF not self.active THEN return END
+        var wx = self.dirX * self.strength
+        var wy = self.dirY * self.strength
+        -- add turbulence (random offset)
+        IF self.turbulence > 0 THEN
+            wx = wx + (random() * 2 - 1) * self.strength * self.turbulence
+            wy = wy + (random() * 2 - 1) * self.strength * self.turbulence
+        END
+        body.applyForce(wx * body.mass, wy * body.mass)
+    end
+
+    func setDirection(dx, dy)
+        var len = sqrt(dx * dx + dy * dy)
+        IF len < 0.001 THEN return self END
+        self.dirX = dx / len
+        self.dirY = dy / len
+        return self
+    end
+
+    func toString()
+        return f"Wind(dir={self.dirX},{self.dirY} str={self.strength})"
+    end
+end
+
+-- ============================================================
+-- EXPLOSION FORCE -- radial impulse burst
+-- ============================================================
+
+Class Explosion
+    var x         = 0
+    var y         = 0
+    var force     = 5000
+    var radius    = 200
+    var duration  = 0
+    var elapsed   = 0
+    var active    = false
+    var falloff   = true     -- force decreases with distance
+
+    func init(ex, ey, f, r)
+        self.x      = ex ?? 0
+        self.y      = ey ?? 0
+        self.force  = f  ?? 5000
+        self.radius = r  ?? 200
+    end
+
+    func explode()
+        self.active  = true
+        self.elapsed = 0
+    end
+
+    func applyTo(body)
+        IF not self.active THEN return END
+        var dx   = body.x - self.x
+        var dy   = body.y - self.y
+        var dist = sqrt(dx * dx + dy * dy)
+        IF dist > self.radius or dist < 0.001 THEN return END
+        var nx   = dx / dist
+        var ny   = dy / dist
+        var mag  = self.force
+        IF self.falloff THEN
+            mag = mag * (1 - dist / self.radius)
+        END
+        body.applyImpulse(nx * mag, ny * mag)
+    end
+
+    func applyToList(bodies)
+        IF not self.active THEN return END
+        FOR i = 1, bodies.size DO
+            self.applyTo(bodies.get(i))
+        END
+        self.active = false
+    end
+
+    func toString()
+        return f"Explosion({self.x},{self.y} f={self.force} r={self.radius})"
+    end
+end
+
+-- ============================================================
+-- CONSTRAINT -- distance constraint between two bodies
+-- ============================================================
+
+Class DistanceConstraint
+    var bodyA       = nil
+    var bodyB       = nil
+    var distance    = 100
+    var stiffness   = 0.5    -- 0=loose 1=rigid
+    var active      = true
+
+    func init(a, b, dist, stiff)
+        self.bodyA     = a
+        self.bodyB     = b
+        self.distance  = dist  ?? 100
+        self.stiffness = stiff ?? 0.5
+    end
+
+    func solve()
+        IF not self.active THEN return END
+        IF self.bodyA == nil or self.bodyB == nil THEN return END
+        var dx   = self.bodyB.x - self.bodyA.x
+        var dy   = self.bodyB.y - self.bodyA.y
+        var dist = sqrt(dx * dx + dy * dy)
+        IF dist < 0.001 THEN return END
+        var diff = (dist - self.distance) / dist * self.stiffness
+        var cx   = dx * diff
+        var cy   = dy * diff
+        var totalInvMass = self.bodyA.invMass + self.bodyB.invMass
+        IF totalInvMass < 0.001 THEN return END
+        var ratioA = self.bodyA.invMass / totalInvMass
+        var ratioB = self.bodyB.invMass / totalInvMass
+        IF not self.bodyA.isStatic THEN
+            self.bodyA.x = self.bodyA.x + cx * ratioA
+            self.bodyA.y = self.bodyA.y + cy * ratioA
+        END
+        IF not self.bodyB.isStatic THEN
+            self.bodyB.x = self.bodyB.x - cx * ratioB
+            self.bodyB.y = self.bodyB.y - cy * ratioB
+        END
+    end
+
+    func currentDistance()
+        IF self.bodyA == nil or self.bodyB == nil THEN return 0 END
+        var dx = self.bodyB.x - self.bodyA.x
+        var dy = self.bodyB.y - self.bodyA.y
+        return sqrt(dx * dx + dy * dy)
+    end
+
+    func toString()
+        return f"DistConstraint(d={self.distance} s={self.stiffness})"
+    end
+end
+
+-- ============================================================
+-- JOINT -- hinge joint between two bodies
+-- ============================================================
+
+Class HingeJoint
+    var bodyA     = nil
+    var bodyB     = nil
+    var anchorX   = 0
+    var anchorY   = 0
+    var minAngle  = -PI
+    var maxAngle  =  PI
+    var motor     = false
+    var motorSpeed = 0
+    var motorTorque = 100
+    var active    = true
+
+    func init(a, b, ax, ay)
+        self.bodyA   = a
+        self.bodyB   = b
+        self.anchorX = ax ?? 0
+        self.anchorY = ay ?? 0
+    end
+
+    func setLimits(minA, maxA)
+        self.minAngle = minA
+        self.maxAngle = maxA
+        return self
+    end
+
+    func setMotor(speed, torque)
+        self.motor      = true
+        self.motorSpeed = speed
+        self.motorTorque = torque
+        return self
+    end
+
+    func disableMotor()
+        self.motor = false
+        return self
+    end
+
+    func solve()
+        IF not self.active THEN return END
+        IF self.bodyA == nil or self.bodyB == nil THEN return END
+        -- position constraint: both bodies share anchor point
+        var dx = self.bodyB.x - self.bodyA.x
+        var dy = self.bodyB.y - self.bodyA.y
+        -- apply correction impulse (simplified)
+        var correction = 0.2
+        IF not self.bodyA.isStatic THEN
+            self.bodyA.x = self.bodyA.x + dx * correction * self.bodyA.invMass
+            self.bodyA.y = self.bodyA.y + dy * correction * self.bodyA.invMass
+        END
+        IF not self.bodyB.isStatic THEN
+            self.bodyB.x = self.bodyB.x - dx * correction * self.bodyB.invMass
+            self.bodyB.y = self.bodyB.y - dy * correction * self.bodyB.invMass
+        END
+        -- apply motor torque
+        IF self.motor THEN
+            var relAngVel = self.bodyB.angularVel - self.bodyA.angularVel
+            var torque = (self.motorSpeed - relAngVel) * self.motorTorque
+            torque = MathUtils.clamp(torque, -self.motorTorque, self.motorTorque)
+            self.bodyA.applyTorque(-torque)
+            self.bodyB.applyTorque( torque)
+        END
+    end
+
+    func toString()
+        return f"HingeJoint(ax={self.anchorX} ay={self.anchorY})"
+    end
+end

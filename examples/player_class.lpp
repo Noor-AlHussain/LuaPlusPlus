@@ -1,0 +1,49 @@
+-- Lua++ OOP Example
+-- Copyright 2025-2026 Noor AlHussain -- MIT License
+
+Class Player
+    var name    = "Hero"
+    var health  = 100
+    var mana    = 50
+    var level   = 1
+    var score   = 0
+
+    func init(pname)
+        self.name = pname
+    end
+
+    func takeDamage(amount)
+        self.health = self.health - amount
+        PRINT(f"{self.name} took {amount} damage. HP: {self.health}")
+        IF self.health <= 0 THEN
+            PRINT(f"{self.name} has died!")
+        END
+    end
+
+    func heal(amount)
+        self.health = self.health + amount
+        IF self.health > 100 THEN self.health = 100 END
+        PRINT(f"{self.name} healed to {self.health} HP")
+    end
+
+    func addScore(pts)
+        self.score = self.score + pts
+        IF self.score >= 1000 THEN
+            self.level = self.level + 1
+            PRINT(f"Level up! Now level {self.level}")
+        END
+    end
+
+    func status()
+        PRINT(f"--- {self.name} ---")
+        PRINT(f"HP: {self.health} | Mana: {self.mana} | Level: {self.level}")
+    end
+end
+
+var hero = Player()
+hero:init("Zaid")
+hero:status()
+hero:takeDamage(30)
+hero:heal(15)
+hero:addScore(1100)
+hero:status()

@@ -1,0 +1,11 @@
+FOR i = 1, 5 DO
+    IF i == 3 THEN continue END
+    PRINT i
+END
+
+var j = 0
+WHILE j < 5 DO
+    j = j + 1
+    IF j == 3 THEN continue END
+    PRINT j
+END

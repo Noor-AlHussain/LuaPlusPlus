@@ -1,0 +1,527 @@
+-- scene/quest.lpp
+-- Lua++ Quest & Achievement System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+--
+-- Self-contained by design (no cross-file `require` of
+-- scene/dialogue.lpp or scene/inventory.lpp, even though quests
+-- naturally pair with both -- a dialogue's onSelect can call
+-- QuestManager:startQuest(), an objective's progress can come from
+-- Inventory:addItem() -- wiring that up is left to the caller so this
+-- file stays independently runnable/testable, matching this stdlib's
+-- convention).
+--
+-- Classes:
+--   QuestObjective     -- one countable sub-goal within a quest
+--   Quest               -- a named goal made of one or more objectives,
+--                          gated by prerequisites, with optional rewards
+--   QuestManager        -- registry + prerequisite-checked start/progress/complete
+--   Achievement          -- a standalone countable unlock (no prerequisites, no quest log)
+--   AchievementManager  -- registry + progress/unlock tracking
+
+-- ============================================================
+-- QUESTOBJECTIVE -- one countable sub-goal
+-- ============================================================
+
+Class QuestObjective
+    var id = ""
+    var description = ""
+    var requiredCount = 1
+    var currentCount = 0
+
+    constructor(id, description, requiredCount)
+        self.id = id or ""
+        self.description = description or ""
+        self.requiredCount = requiredCount ?? 1
+        self.currentCount = 0
+    end
+
+    -- Adds `amount` progress, clamped so currentCount never exceeds
+    -- requiredCount (over-reporting progress, e.g. killing 12 wolves
+    -- for a "kill 10 wolves" objective, doesn't overshoot or need
+    -- special-casing by the caller).
+    func addProgress(amount)
+        self.currentCount = min(self.requiredCount, self.currentCount + amount)
+    end
+
+    func isComplete()
+        return self.currentCount >= self.requiredCount
+    end
+
+    -- 0..1, how far along this objective is.
+    func progressFraction()
+        if self.requiredCount <= 0 then return 1.0 end
+        return self.currentCount / self.requiredCount
+    end
+end
+
+-- ============================================================
+-- QUEST -- a named goal made of objectives
+-- ============================================================
+-- var state: one of "inactive" | "active" | "completed" | "failed"
+
+Class Quest
+    var id = ""
+    var name = ""
+    var description = ""
+    var objectives = nil       -- Array of QuestObjective
+    var prerequisites = nil     -- Array of quest ids that must be completed first
+    var state = "inactive"
+    var rewards = nil            -- optional plain table, caller-defined shape (e.g. {gold=, xp=, items=Array(...)})
+    var onComplete = nil          -- optional func(quest)
+
+    constructor(id, name, description)
+        self.id = id or ""
+        self.name = name or ""
+        self.description = description or ""
+        self.objectives = Array()
+        self.prerequisites = Array()
+        self.state = "inactive"
+        self.rewards = nil
+        self.onComplete = nil
+    end
+
+    func addObjective(obj)
+        self.objectives:push(obj)
+        return self
+    end
+
+    func addPrerequisite(questId)
+        self.prerequisites:push(questId)
+        return self
+    end
+
+    func setRewards(rewardsTable)
+        self.rewards = rewardsTable
+        return self
+    end
+
+    func setOnComplete(fn)
+        self.onComplete = fn
+        return self
+    end
+
+    func getObjective(objectiveId)
+        var i = 1
+        var n = self.objectives:len()
+        WHILE i <= n DO
+            var o = self.objectives:get(i)
+            if o.id == objectiveId then return o end
+            i += 1
+        END
+        return nil
+    end
+
+    -- A quest is complete only once it has at least one objective AND
+    -- every objective is complete -- a quest with zero objectives
+    -- registered is deliberately NOT considered complete (avoids a
+    -- surprise "instant complete" if objectives haven't been added
+    -- yet by the time this is checked).
+    func isComplete()
+        var n = self.objectives:len()
+        if n == 0 then return false end
+        var i = 1
+        WHILE i <= n DO
+            if not self.objectives:get(i):isComplete() then return false end
+            i += 1
+        END
+        return true
+    end
+end
+
+-- ============================================================
+-- QUESTMANAGER -- registry + prerequisite-checked lifecycle
+-- ============================================================
+
+Class QuestManager
+    var quests = nil          -- {} questId -> Quest
+    var completedSet = nil      -- {} questId -> true, for O(1) prerequisite checks
+
+    constructor()
+        self.quests = {}
+        self.completedSet = {}
+    end
+
+    func registerQuest(quest)
+        self.quests[quest.id] = quest
+        return self
+    end
+
+    func getQuest(questId)
+        return self.quests[questId]
+    end
+
+    -- True only if the quest exists, is currently "inactive", and
+    -- every prerequisite quest id is in self.completedSet.
+    func canStart(questId)
+        var q = self.quests[questId]
+        if q == nil then return false end
+        if q.state != "inactive" then return false end
+        var i = 1
+        var n = q.prerequisites:len()
+        WHILE i <= n DO
+            var prereqId = q.prerequisites:get(i)
+            if self.completedSet[prereqId] != true then return false end
+            i += 1
+        END
+        return true
+    end
+
+    func startQuest(questId)
+        if not self:canStart(questId) then return false end
+        self.quests[questId].state = "active"
+        return true
+    end
+
+    -- Adds `amount` progress to a specific objective on an ACTIVE
+    -- quest. If every objective on the quest is now complete, the
+    -- quest transitions to "completed", is recorded in
+    -- self.completedSet (unlocking anything that lists it as a
+    -- prerequisite), and its onComplete callback (if any) fires --
+    -- exactly once, since the quest's state won't be "active" again
+    -- afterward for a repeat call to re-trigger it. Returns false
+    -- (and changes nothing) if the quest doesn't exist, isn't active,
+    -- or the objective id isn't found on it.
+    func updateObjective(questId, objectiveId, amount)
+        var q = self.quests[questId]
+        if q == nil or q.state != "active" then return false end
+        var obj = q:getObjective(objectiveId)
+        if obj == nil then return false end
+
+        obj:addProgress(amount)
+
+        if q:isComplete() then
+            q.state = "completed"
+            self.completedSet[questId] = true
+            if q.onComplete != nil then
+                q.onComplete(q)
+            end
+        end
+
+        return true
+    end
+
+    func failQuest(questId)
+        var q = self.quests[questId]
+        if q == nil or q.state != "active" then return false end
+        q.state = "failed"
+        return true
+    end
+
+    func isCompleted(questId)
+        return self.completedSet[questId] == true
+    end
+
+    func getActiveQuests()
+        var result = Array()
+        FOR id, q IN self.quests DO
+            if q.state == "active" then result:push(q) end
+        END
+        return result
+    end
+
+    func getCompletedQuests()
+        var result = Array()
+        FOR id, q IN self.quests DO
+            if q.state == "completed" then result:push(q) end
+        END
+        return result
+    end
+end
+
+-- ============================================================
+-- ACHIEVEMENT -- a standalone countable unlock
+-- ============================================================
+-- Deliberately simpler than Quest: no prerequisites, no multi-
+-- objective composition, no manager-mediated lifecycle -- just
+-- "accumulate progress toward a target, unlock once, notify once."
+
+Class Achievement
+    var id = ""
+    var name = ""
+    var description = ""
+    var targetCount = 1
+    var currentCount = 0
+    var unlocked = false
+    var onUnlock = nil     -- optional func(achievement)
+
+    constructor(id, name, description, targetCount)
+        self.id = id or ""
+        self.name = name or ""
+        self.description = description or ""
+        self.targetCount = targetCount ?? 1
+        self.currentCount = 0
+        self.unlocked = false
+        self.onUnlock = nil
+    end
+
+    func setOnUnlock(fn)
+        self.onUnlock = fn
+        return self
+    end
+
+    -- Adds `amount` progress (ignored entirely once already unlocked,
+    -- so repeated over-reporting after unlock is harmless). Returns
+    -- true if this call is what just crossed the unlock threshold
+    -- (i.e. fires exactly once, on the transition), false otherwise.
+    func addProgress(amount)
+        if self.unlocked then return false end
+        self.currentCount = min(self.targetCount, self.currentCount + amount)
+        if self.currentCount >= self.targetCount then
+            self.unlocked = true
+            if self.onUnlock != nil then
+                self.onUnlock(self)
+            end
+            return true
+        end
+        return false
+    end
+
+    func progressFraction()
+        if self.targetCount <= 0 then return 1.0 end
+        var f = self.currentCount / self.targetCount
+        if f > 1.0 then return 1.0 end
+        return f
+    end
+end
+
+-- ============================================================
+-- ACHIEVEMENTMANAGER
+-- ============================================================
+
+Class AchievementManager
+    var achievements = nil   -- {} id -> Achievement
+
+    constructor()
+        self.achievements = {}
+    end
+
+    func register(achievement)
+        self.achievements[achievement.id] = achievement
+        return self
+    end
+
+    func getAchievement(id)
+        return self.achievements[id]
+    end
+
+    -- Returns false (no-op) if `id` isn't a registered achievement;
+    -- otherwise forwards to that Achievement's :addProgress().
+    func addProgress(id, amount)
+        var a = self.achievements[id]
+        if a == nil then return false end
+        return a:addProgress(amount)
+    end
+
+    func isUnlocked(id)
+        var a = self.achievements[id]
+        if a == nil then return false end
+        return a.unlocked
+    end
+
+    func listUnlocked()
+        var result = Array()
+        FOR id, a IN self.achievements DO
+            if a.unlocked then result:push(id) end
+        END
+        return result
+    end
+
+    func listLocked()
+        var result = Array()
+        FOR id, a IN self.achievements DO
+            if not a.unlocked then result:push(id) end
+        END
+        return result
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func qst_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func qst_run_tests()
+    PRINT "=== scene/quest.lpp self-tests ==="
+
+    -- Test 1: QuestObjective progress clamps at requiredCount
+    var obj1 = QuestObjective("kill_wolves", "Kill 10 wolves", 10)
+    obj1:addProgress(15)  -- over-report
+    qst_check("objective progress clamps at requiredCount, never overshoots",
+        obj1.currentCount == 10)
+
+    -- Test 2: QuestObjective isComplete transitions correctly
+    var obj2 = QuestObjective("collect", "Collect 5 herbs", 5)
+    qst_check("a fresh objective is not complete", not obj2:isComplete())
+    obj2:addProgress(3)
+    qst_check("a partially-progressed objective is still not complete",
+        not obj2:isComplete())
+    obj2:addProgress(2)
+    qst_check("an objective at exactly its target is complete", obj2:isComplete())
+
+    -- Test 3: progressFraction
+    var obj3 = QuestObjective("x", "x", 4)
+    obj3:addProgress(1)
+    qst_check("progressFraction reports the correct fraction",
+        abs(obj3:progressFraction() - 0.25) < 0.001)
+
+    -- Test 4: a Quest with zero objectives is never "complete"
+    var emptyQuest = Quest("empty", "Empty Quest", "")
+    qst_check("a quest with no objectives is never considered complete",
+        not emptyQuest:isComplete())
+
+    -- Test 5: a Quest is complete only once ALL of its objectives are complete
+    var multiQuest = Quest("multi", "Multi-part Quest", "")
+    var partA = QuestObjective("partA", "Part A", 2)
+    var partB = QuestObjective("partB", "Part B", 2)
+    multiQuest:addObjective(partA):addObjective(partB)
+    partA:addProgress(2)
+    qst_check("a multi-objective quest isn't complete until ALL objectives are",
+        not multiQuest:isComplete())
+    partB:addProgress(2)
+    qst_check("a multi-objective quest is complete once every objective is",
+        multiQuest:isComplete())
+
+    -- Test 6: QuestManager canStart is true with no prerequisites
+    var mgr = QuestManager()
+    var questA = Quest("questA", "Quest A", "")
+    questA:addObjective(QuestObjective("obj1", "", 1))
+    mgr:registerQuest(questA)
+    qst_check("a quest with no prerequisites can start immediately",
+        mgr:canStart("questA"))
+
+    -- Test 7: canStart is false if a prerequisite isn't completed yet
+    var questB = Quest("questB", "Quest B", "")
+    questB:addObjective(QuestObjective("obj1", "", 1))
+    questB:addPrerequisite("questA")
+    mgr:registerQuest(questB)
+    qst_check("a quest with an unmet prerequisite cannot start",
+        not mgr:canStart("questB"))
+
+    -- Test 8: starting a quest transitions its state to "active"
+    mgr:startQuest("questA")
+    qst_check("startQuest transitions the quest's state to active",
+        mgr:getQuest("questA").state == "active")
+
+    -- Test 9: canStart is false for an already-active quest
+    qst_check("an already-active quest cannot be started again",
+        not mgr:canStart("questA"))
+
+    -- Test 10: updateObjective on an inactive quest does nothing
+    var inactiveResult = mgr:updateObjective("questB", "obj1", 1)
+    qst_check("updateObjective on an inactive quest returns false and does nothing",
+        not inactiveResult and mgr:getQuest("questB"):getObjective("obj1").currentCount == 0)
+
+    -- Test 11: updateObjective progresses an active quest's objective, completing it
+    var completeFired = false
+    questA:setOnComplete(func(q) completeFired = true end)
+    mgr:updateObjective("questA", "obj1", 1)
+    qst_check("updateObjective marks the quest completed once its objective is done",
+        mgr:getQuest("questA").state == "completed")
+    qst_check("onComplete fires when the quest completes", completeFired)
+    qst_check("isCompleted reflects the completed quest", mgr:isCompleted("questA"))
+
+    -- Test 12: completing questA now allows questB (whose prerequisite was questA) to start
+    qst_check("completing a prerequisite unlocks the dependent quest",
+        mgr:canStart("questB"))
+    mgr:startQuest("questB")
+    qst_check("the dependent quest actually starts once unlocked",
+        mgr:getQuest("questB").state == "active")
+
+    -- Test 13: onComplete does not re-fire on a redundant updateObjective call
+    var completeFireCount = 0
+    var questC = Quest("questC", "Quest C", "")
+    questC:addObjective(QuestObjective("o", "", 1))
+    questC:setOnComplete(func(q) completeFireCount = completeFireCount + 1 end)
+    mgr:registerQuest(questC)
+    mgr:startQuest("questC")
+    mgr:updateObjective("questC", "o", 1)   -- completes it, fires once
+    mgr:updateObjective("questC", "o", 1)   -- quest no longer active -> no-op, no re-fire
+    qst_check("onComplete fires exactly once, not on subsequent calls",
+        completeFireCount == 1)
+
+    -- Test 14: getActiveQuests / getCompletedQuests reflect current state
+    var activeList = mgr:getActiveQuests()
+    var completedList = mgr:getCompletedQuests()
+    qst_check("getActiveQuests contains the currently-active quest(s)",
+        activeList:len() == 1 and activeList:get(1).id == "questB")
+    qst_check("getCompletedQuests contains the completed quest(s)",
+        completedList:len() == 2)
+
+    -- Test 15: failQuest transitions state and removes it from the active list
+    mgr:failQuest("questB")
+    qst_check("failQuest transitions the quest to the failed state",
+        mgr:getQuest("questB").state == "failed")
+    qst_check("a failed quest no longer appears in getActiveQuests",
+        mgr:getActiveQuests():len() == 0)
+
+    -- Test 16: an unregistered quest id behaves safely (no crash, false/nil results)
+    qst_check("canStart on an unregistered quest id returns false",
+        not mgr:canStart("no_such_quest"))
+    qst_check("getQuest on an unregistered id returns nil",
+        mgr:getQuest("no_such_quest") == nil)
+
+    -- ---- Achievement tests ----
+
+    -- Test 17: Achievement unlocks exactly at its target, not before
+    var ach1 = Achievement("first_blood", "First Blood", "Defeat an enemy", 1)
+    qst_check("a fresh achievement is not unlocked", not ach1.unlocked)
+    var justUnlocked = ach1:addProgress(1)
+    qst_check("addProgress reaching the target unlocks the achievement",
+        ach1.unlocked and justUnlocked)
+
+    -- Test 18: onUnlock fires exactly once
+    var unlockFireCount = 0
+    var ach2 = Achievement("collector", "Collector", "Collect 5 gems", 5)
+    ach2:setOnUnlock(func(a) unlockFireCount = unlockFireCount + 1 end)
+    ach2:addProgress(3)
+    qst_check("onUnlock does not fire before the target is reached",
+        unlockFireCount == 0)
+    ach2:addProgress(2)
+    qst_check("onUnlock fires exactly once when the target is first reached",
+        unlockFireCount == 1)
+    ach2:addProgress(10)  -- further progress after unlock should be a no-op
+    qst_check("onUnlock does not re-fire on further progress after unlocking",
+        unlockFireCount == 1)
+
+    -- Test 19: progressFraction caps at 1.0 even with overshoot
+    var ach3 = Achievement("overshoot", "", "", 4)
+    ach3:addProgress(100)
+    qst_check("progressFraction never exceeds 1.0 even with a huge overshoot",
+        ach3:progressFraction() == 1.0)
+
+    -- Test 20: AchievementManager register/addProgress/isUnlocked
+    var aMgr = AchievementManager()
+    aMgr:register(Achievement("a1", "A1", "", 3))
+    aMgr:register(Achievement("a2", "A2", "", 3))
+    aMgr:addProgress("a1", 3)
+    qst_check("AchievementManager.addProgress unlocks the target achievement",
+        aMgr:isUnlocked("a1"))
+    qst_check("an untouched achievement remains locked",
+        not aMgr:isUnlocked("a2"))
+
+    -- Test 21: listUnlocked / listLocked reflect current state
+    var unlockedList = aMgr:listUnlocked()
+    var lockedList = aMgr:listLocked()
+    qst_check("listUnlocked contains exactly the unlocked achievement(s)",
+        unlockedList:len() == 1 and unlockedList:get(1) == "a1")
+    qst_check("listLocked contains exactly the still-locked achievement(s)",
+        lockedList:len() == 1 and lockedList:get(1) == "a2")
+
+    -- Test 22: addProgress on an unregistered achievement id is a safe no-op
+    qst_check("addProgress on an unregistered achievement id returns false",
+        not aMgr:addProgress("no_such_achievement", 5))
+
+    PRINT "=== All scene/quest.lpp tests passed ==="
+end
+
+if __MAIN__ then qst_run_tests() end

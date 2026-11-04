@@ -1,0 +1,4 @@
+-- expect: LPP1003 line=3
+var x = 0
+x = = 1
+PRINT(x)

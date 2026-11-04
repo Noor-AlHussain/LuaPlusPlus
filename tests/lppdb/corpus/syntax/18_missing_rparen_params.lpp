@@ -1,0 +1,4 @@
+-- expect: LPP1001 line=2-3 opener=2
+func f(a, b
+  return a
+end

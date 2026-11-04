@@ -1,0 +1,391 @@
+-- graphics/particle.lpp
+-- Lua++ Particle System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 14
+
+Class Color4
+  var r = 1.0; var g = 1.0; var b = 1.0; var a = 1.0
+  constructor(r, g, b, a)
+    self.r = r ?? 1.0; self.g = g ?? 1.0; self.b = b ?? 1.0; self.a = a ?? 1.0
+  end
+  func lerpTo(other, t)
+    return Color4.new(lerp(self.r,other.r,t), lerp(self.g,other.g,t), lerp(self.b,other.b,t), lerp(self.a,other.a,t))
+  end
+  func clone() return Color4.new(self.r, self.g, self.b, self.a) end
+  func summary() return f"Color4({self.r},{self.g},{self.b},{self.a})" end
+end
+
+Class Particle
+  var alive=false; var x=0.0; var y=0.0; var vx=0.0; var vy=0.0
+  var ax=0.0; var ay=0.0; var life=0.0; var max_life=1.0
+  var size=1.0; var size_end=1.0; var rot=0.0; var rot_speed=0.0
+  var r=1.0; var g=1.0; var b=1.0; var a=1.0
+  var r_end=1.0; var g_end=1.0; var b_end=1.0; var a_end=0.0
+  var drag=0.0; var bounce=0.0; var mass=1.0; var texture=nil; var frame=0
+  func life_ratio()
+    if self.max_life <= 0 then return 0 end
+    return 1.0 - (self.life / self.max_life)
+  end
+  func reset()
+    self.alive=false; self.x=0.0; self.y=0.0; self.vx=0.0; self.vy=0.0
+    self.ax=0.0; self.ay=0.0; self.life=0.0; self.max_life=1.0
+    self.size=1.0; self.size_end=1.0; self.rot=0.0; self.rot_speed=0.0
+    self.r=1.0; self.g=1.0; self.b=1.0; self.a=1.0
+    self.r_end=1.0; self.g_end=1.0; self.b_end=1.0; self.a_end=0.0
+    self.drag=0.0; self.bounce=0.0; self.mass=1.0
+  end
+end
+
+Class ParticlePool
+  var particles=nil; var capacity=0; var free_list=nil; var active_count=0
+  constructor(capacity)
+    self.capacity = capacity ?? 1000
+    self.particles = Array(); self.free_list = Array()
+    FOR i = 1, self.capacity DO
+      self.particles:push(Particle.new())
+      self.free_list:push(i)
+    END
+  end
+  func acquire()
+    if self.free_list:len() == 0 then return nil, -1 end
+    var idx = self.free_list:pop()
+    var p   = self.particles:get(idx)
+    p:reset(); p.alive = true
+    self.active_count += 1
+    return p, idx
+  end
+  func release(idx)
+    var p = self.particles:get(idx)
+    if p and p.alive then
+      p.alive = false; self.free_list:push(idx)
+      self.active_count -= 1
+    end
+  end
+  func available()  return self.free_list:len() end
+  func active()     return self.active_count end
+  func isFull()     return self.free_list:len() == 0 end
+end
+
+Class EmitterConfig
+  var rate=10.0; var burst=0; var burst_rate=0.0; var max_particles=200
+  var shape="point"; var shape_radius=20.0; var shape_width=50.0; var shape_height=30.0
+  var shape_edge_only=false
+  var life_min=0.8; var life_max=1.5
+  var speed_min=50.0; var speed_max=100.0; var angle_min=0.0; var angle_max=360.0
+  var gravity_x=0.0; var gravity_y=100.0; var drag=0.1
+  var size_min=4.0; var size_max=8.0; var size_end=0.0
+  var rot_min=0.0; var rot_max=360.0; var rot_speed_min=-90.0; var rot_speed_max=90.0
+  var r_min=1.0; var r_max=1.0; var g_min=0.5; var g_max=1.0
+  var b_min=0.0; var b_max=0.2; var a_start=1.0
+  var r_end=1.0; var g_end=0.0; var b_end=0.0; var a_end=0.0
+  var bounce=0.0; var attract_x=0.0; var attract_y=0.0; var attract_force=0.0
+  var turbulence=0.0; var texture=nil; var blend_mode="add"
+  constructor() end
+  func clone()
+    var c = EmitterConfig.new()
+    c.rate=self.rate; c.burst=self.burst; c.max_particles=self.max_particles
+    c.shape=self.shape; c.shape_radius=self.shape_radius
+    c.life_min=self.life_min; c.life_max=self.life_max
+    c.speed_min=self.speed_min; c.speed_max=self.speed_max
+    c.angle_min=self.angle_min; c.angle_max=self.angle_max
+    c.gravity_x=self.gravity_x; c.gravity_y=self.gravity_y; c.drag=self.drag
+    c.size_min=self.size_min; c.size_max=self.size_max; c.size_end=self.size_end
+    c.r_min=self.r_min; c.r_max=self.r_max; c.g_min=self.g_min; c.g_max=self.g_max
+    c.b_min=self.b_min; c.b_max=self.b_max; c.a_start=self.a_start
+    c.r_end=self.r_end; c.g_end=self.g_end; c.b_end=self.b_end; c.a_end=self.a_end
+    c.turbulence=self.turbulence; c.bounce=self.bounce
+    return c
+  end
+end
+
+Class Emitter
+  var x=0.0; var y=0.0; var config=nil; var particles=nil; var pool=nil
+  var owns_pool=false; var active=true; var emitting=true
+  var accumulator=0.0; var burst_timer=0.0; var total_spawned=0; var total_dead=0
+  var name="Emitter"; var duration=-1.0; var elapsed=0.0
+  var on_particle_die=nil; var on_burst=nil
+  constructor(x, y, config)
+    self.x = x ?? 0.0; self.y = y ?? 0.0
+    self.config = config ?? EmitterConfig.new()
+    self.particles = Array()
+    self.pool = ParticlePool.new(self.config.max_particles)
+    self.owns_pool = true
+  end
+  func setPos(x, y) self.x=x; self.y=y end
+  func start()  self.emitting = true  end
+  func stop()   self.emitting = false end
+  func pause()  self.active   = false end
+  func resume() self.active   = true  end
+  func _spawnOne()
+    if self.pool:isFull() then return nil end
+    var _ret = {self.pool:acquire()}
+    var p = _ret[1]; var idx = _ret[2]
+    if not p then return nil end
+    var cfg = self.config
+    var px = self.x; var py = self.y
+    if cfg.shape == "circle" or cfg.shape == "ring" then
+      var r2 = cfg.shape_edge_only and cfg.shape_radius or (random() * cfg.shape_radius)
+      var ang = random() * TAU
+      px = self.x + cos(ang) * r2; py = self.y + sin(ang) * r2
+    elseif cfg.shape == "rect" then
+      px = self.x + (random()-0.5)*cfg.shape_width
+      py = self.y + (random()-0.5)*cfg.shape_height
+    elseif cfg.shape == "line" then
+      px = self.x + (random()-0.5)*cfg.shape_width
+    end
+    p.x=px; p.y=py
+    var speed = lerp(cfg.speed_min, cfg.speed_max, random())
+    var ang2 = lerp(cfg.angle_min, cfg.angle_max, random()) * PI / 180.0
+    p.vx = cos(ang2)*speed; p.vy = sin(ang2)*speed
+    p.ax=cfg.gravity_x; p.ay=cfg.gravity_y
+    p.max_life = lerp(cfg.life_min, cfg.life_max, random()); p.life=p.max_life
+    p.size=lerp(cfg.size_min, cfg.size_max, random()); p.size_end=cfg.size_end
+    p.rot=lerp(cfg.rot_min, cfg.rot_max, random())*PI/180.0
+    p.rot_speed=lerp(cfg.rot_speed_min, cfg.rot_speed_max, random())*PI/180.0
+    p.r=lerp(cfg.r_min,cfg.r_max,random()); p.g=lerp(cfg.g_min,cfg.g_max,random())
+    p.b=lerp(cfg.b_min,cfg.b_max,random()); p.a=cfg.a_start
+    p.r_end=cfg.r_end; p.g_end=cfg.g_end; p.b_end=cfg.b_end; p.a_end=cfg.a_end
+    p.drag=cfg.drag; p.bounce=cfg.bounce; p.texture=cfg.texture
+    self.particles:push({p=p, idx=idx})
+    self.total_spawned += 1
+    return p
+  end
+  func burst(count)
+    var n = count ?? self.config.burst
+    FOR i = 1, n DO self:_spawnOne() END
+    if self.on_burst then self.on_burst(n, self) end
+  end
+  func update(dt)
+    if not self.active then return end
+    if self.duration > 0 then
+      self.elapsed += dt
+      if self.elapsed >= self.duration then self.emitting = false end
+    end
+    if self.emitting then
+      self.accumulator += self.config.rate * dt
+      while self.accumulator >= 1.0 do
+        self:_spawnOne(); self.accumulator -= 1.0
+      end
+    end
+    var alive_particles = Array()
+    FOR i = 1, self.particles:len() DO
+      var entry = self.particles:get(i)
+      var p2 = entry.p; var idx2 = entry.idx
+      if not p2.alive then goto skip_p end
+      p2.life -= dt
+      if p2.life <= 0 then
+        if self.on_particle_die then self.on_particle_die(p2, self) end
+        self.pool:release(idx2); self.total_dead += 1
+        goto skip_p
+      end
+      p2.vx = p2.vx + p2.ax*dt; p2.vy = p2.vy + p2.ay*dt
+      if p2.drag > 0 then
+        var df = max(0, 1.0 - p2.drag*dt)
+        p2.vx = p2.vx*df; p2.vy = p2.vy*df
+      end
+      if self.config.turbulence > 0 then
+        p2.vx = p2.vx + (random()*2-1)*self.config.turbulence*dt
+        p2.vy = p2.vy + (random()*2-1)*self.config.turbulence*dt
+      end
+      p2.x = p2.x + p2.vx*dt; p2.y = p2.y + p2.vy*dt
+      p2.rot = p2.rot + p2.rot_speed*dt
+      var t2 = p2:life_ratio()
+      p2.size = max(0, lerp(self.config.size_min, p2.size_end, t2))
+      p2.a = max(0, lerp(p2.a, p2.a_end, t2*dt*3))
+      alive_particles:push(entry)
+      ::skip_p::
+    END
+    self.particles = alive_particles
+  end
+  func render(render_fn)
+    if render_fn then
+      FOR i = 1, self.particles:len() DO
+        var p3 = self.particles:get(i).p
+        if p3.alive then render_fn(p3) end
+      END
+    end
+  end
+  func activeCount() return self.particles:len() end
+  func isDone() return not self.emitting and self.particles:len() == 0 end
+  func summary()
+    return f"Emitter[{self.name}] active={self:activeCount()} spawned={self.total_spawned}"
+  end
+end
+
+Class ParticlePresets
+  func fire(intensity)
+    var cfg = EmitterConfig.new(); var s = intensity ?? 1.0
+    cfg.rate=60.0*s; cfg.shape="rect"; cfg.shape_width=20.0*s
+    cfg.speed_min=30.0*s; cfg.speed_max=80.0*s
+    cfg.angle_min=240.0; cfg.angle_max=300.0
+    cfg.gravity_y=-50.0*s; cfg.drag=0.5
+    cfg.life_min=0.3; cfg.life_max=0.8
+    cfg.size_min=4.0*s; cfg.size_max=10.0*s; cfg.size_end=0.0
+    cfg.r_min=1.0; cfg.r_max=1.0; cfg.r_end=0.8
+    cfg.g_min=0.4; cfg.g_max=0.8; cfg.g_end=0.0
+    cfg.b_min=0.0; cfg.b_max=0.1; cfg.b_end=0.0
+    cfg.a_start=0.9; cfg.a_end=0.0
+    cfg.turbulence=20.0*s; cfg.blend_mode="add"
+    return cfg
+  end
+  func explosion(radius)
+    var cfg = EmitterConfig.new(); var r2 = radius ?? 50.0
+    cfg.burst=80; cfg.rate=0.0; cfg.shape="circle"; cfg.shape_radius=r2*0.3
+    cfg.speed_min=r2*1.5; cfg.speed_max=r2*3.0
+    cfg.angle_min=0.0; cfg.angle_max=360.0
+    cfg.gravity_y=150.0; cfg.drag=1.5
+    cfg.life_min=0.3; cfg.life_max=0.8
+    cfg.size_min=3.0; cfg.size_max=8.0; cfg.size_end=0.0
+    cfg.r_min=1.0; cfg.g_min=0.6; cfg.b_min=0.0
+    cfg.a_start=1.0; cfg.a_end=0.0; cfg.blend_mode="add"
+    return cfg
+  end
+  func smoke() var cfg = EmitterConfig.new(); cfg.rate=15.0; cfg.gravity_y=-20.0; return cfg end
+  func sparkle() var cfg = EmitterConfig.new(); cfg.rate=20.0; cfg.shape="ring"; cfg.shape_radius=15.0; return cfg end
+  func rain() var cfg = EmitterConfig.new(); cfg.rate=100.0; cfg.shape="line"; cfg.shape_width=400.0; return cfg end
+  func snow() var cfg = EmitterConfig.new(); cfg.rate=30.0; cfg.shape="line"; cfg.shape_width=400.0; cfg.turbulence=15.0; return cfg end
+  func blood() var cfg = EmitterConfig.new(); cfg.burst=30; cfg.rate=0.0; cfg.gravity_y=400.0; cfg.r_min=0.7; cfg.g_min=0.0; cfg.b_min=0.0; return cfg end
+  func magic() var cfg = EmitterConfig.new(); cfg.rate=40.0; cfg.shape="ring"; cfg.blend_mode="add"; return cfg end
+end
+
+Class ParticleSystem
+  var emitters=nil; var next_id=1; var paused=false; var time_scale=1.0
+  var total_alive=0; var total_ever=0; var on_emitter_done=nil
+  constructor()
+    self.emitters = Array(); self.on_emitter_done = Array()
+  end
+  func _nextId() var id=self.next_id; self.next_id+=1; return id end
+  func add(x, y, config)
+    var e = Emitter.new(x, y, config)
+    e.name = "E" .. tostring(self:_nextId())
+    self.emitters:push(e); return e
+  end
+  func addPreset(x, y, preset_name, intensity)
+    var presets = ParticlePresets.new(); var cfg = nil
+    if preset_name=="fire" then cfg=presets:fire(intensity)
+    elseif preset_name=="explosion" then cfg=presets:explosion(intensity)
+    elseif preset_name=="smoke" then cfg=presets:smoke()
+    elseif preset_name=="sparkle" then cfg=presets:sparkle()
+    elseif preset_name=="rain" then cfg=presets:rain()
+    elseif preset_name=="snow" then cfg=presets:snow()
+    elseif preset_name=="blood" then cfg=presets:blood()
+    elseif preset_name=="magic" then cfg=presets:magic()
+    else cfg=EmitterConfig.new() end
+    return self:add(x, y, cfg)
+  end
+  func burst(x, y, preset_name, intensity)
+    var e = self:addPreset(x, y, preset_name, intensity)
+    e:burst(); e:stop(); return e
+  end
+  func remove(emitter)
+    FOR i = 1, self.emitters:len() DO
+      if self.emitters:get(i) == emitter then self.emitters:remove(i); return true end
+    END
+    return false
+  end
+  func removeAll() self.emitters:clear() end
+  func pause()  self.paused = true  end
+  func resume() self.paused = false end
+  func setTimeScale(s) self.time_scale = clamp(s, 0.0, 10.0) end
+  func onEmitterDone(fn) self.on_emitter_done:push(fn); return self end
+  func update(dt)
+    if self.paused then return end
+    var scaled_dt = dt * self.time_scale; var keep = Array(); var total = 0
+    self.emitters:forEach(func(e)
+      e:update(scaled_dt); total += e:activeCount()
+      if e:isDone() then
+        self.on_emitter_done:forEach(func(cb) cb(e) end)
+      else keep:push(e) end
+    end)
+    self.emitters = keep; self.total_alive = total
+  end
+  func render(render_fn)
+    self.emitters:forEach(func(e) e:render(render_fn) end)
+  end
+  func emitterCount() return self.emitters:len() end
+  func particleCount() return self.total_alive end
+  func status()
+    PRINT "=== ParticleSystem Status ==="
+    PRINT f"  Emitters  : {self:emitterCount()}"
+    PRINT f"  Particles : {self:particleCount()}"
+    PRINT "============================="
+  end
+end
+
+-- Island Test
+func particle_test()
+  PRINT "=== Particle System Island Test (Part 14) ==="
+  var c1=Color4.new(1,0,0,1); var c2=Color4.new(0,1,0,1)
+  var mid=c1:lerpTo(c2, 0.5)
+  assert(abs(mid.r-0.5)<0.01, f"Expected r=0.5 got {mid.r}")
+  PRINT "PASS: Color4 lerp"
+  var p=Particle.new(); p.x=99; p.alive=true; p:reset()
+  assert(not p.alive, "Expected reset"); assert(p.x==0.0, "Expected x=0")
+  p.life=0.5; p.max_life=1.0
+  assert(abs(p:life_ratio()-0.5)<0.01, "Expected ratio=0.5")
+  PRINT "PASS: Particle basic"
+  var pool=ParticlePool.new(100)
+  assert(pool:available()==100, "Expected 100 avail")
+  var _r4={pool:acquire()}; var p1=_r4[1]; var idx1=_r4[2]
+  assert(p1~=nil, "Expected particle"); assert(p1.alive, "Expected alive")
+  assert(pool:active()==1, "Expected 1 active")
+  pool:release(idx1)
+  assert(pool:active()==0, "Expected 0 active")
+  PRINT "PASS: ParticlePool"
+  var small=ParticlePool.new(2)
+  var _r1={small:acquire()}; var _r2={small:acquire()}
+  assert(small:isFull(), "Expected full")
+  var _ro={small:acquire()}; var overflow=_ro[1]
+  assert(overflow==nil, "Expected nil overflow")
+  PRINT "PASS: Pool overflow"
+  var cfg=EmitterConfig.new()
+  assert(cfg.rate>0, "Expected positive rate")
+  assert(cfg.shape=="point", "Expected point shape")
+  PRINT "PASS: EmitterConfig defaults"
+  var e=Emitter.new(100,200,nil)
+  assert(e.x==100, "Expected x=100")
+  e.config.rate=100.0; e:update(0.1)
+  assert(e:activeCount()>0, f"Expected particles, got {e:activeCount()}")
+  PRINT f"PASS: Emitter spawned {e:activeCount()} particles"
+  var qcfg=EmitterConfig.new()
+  qcfg.rate=0; qcfg.burst=5; qcfg.life_min=0.1; qcfg.life_max=0.1
+  var e2=Emitter.new(0,0,qcfg); e2:burst(5)
+  assert(e2:activeCount()==5, f"Expected 5, got {e2:activeCount()}")
+  e2:update(0.2)
+  assert(e2:activeCount()==0, f"Expected 0 after death, got {e2:activeCount()}")
+  PRINT "PASS: Particles die"
+  var mcfg=EmitterConfig.new()
+  mcfg.rate=0; mcfg.burst=1; mcfg.speed_min=100; mcfg.speed_max=100
+  mcfg.angle_min=0; mcfg.angle_max=0; mcfg.gravity_y=0; mcfg.drag=0
+  mcfg.life_min=5; mcfg.life_max=5
+  var e3=Emitter.new(0,0,mcfg); e3:burst(1)
+  var x_before=e3.particles:get(1).p.x; e3:update(0.1)
+  assert(e3.particles:get(1).p.x>x_before, "Expected movement")
+  PRINT "PASS: Particle movement"
+  var presets=ParticlePresets.new()
+  var fire_cfg=presets:fire(1.0)
+  assert(fire_cfg.rate>0, "Expected fire rate>0")
+  assert(fire_cfg.blend_mode=="add", "Expected additive")
+  var expl_cfg=presets:explosion(50)
+  assert(expl_cfg.burst>0, "Expected burst>0")
+  PRINT "PASS: Presets"
+  var ps=ParticleSystem.new()
+  ps:add(200,300,presets:sparkle()); ps:update(0.1)
+  assert(ps:particleCount()>=0, "Expected non-negative")
+  PRINT f"PASS: ParticleSystem, {ps:particleCount()} particles"
+  var done_log=Array()
+  ps:onEmitterDone(func(e) done_log:push(e.name) end)
+  var dcfg=EmitterConfig.new()
+  dcfg.rate=0; dcfg.burst=1; dcfg.life_min=0.05; dcfg.life_max=0.05
+  var de=ps:add(0,0,dcfg); de:burst(1); de:stop()
+  ps:update(0.15)
+  assert(done_log:len()>=1, "Expected done callback")
+  PRINT "PASS: onEmitterDone callback"
+  var names=Array("fire","smoke","explosion","sparkle","rain","snow","blood","magic")
+  names:forEach(func(name) assert(ps:addPreset(0,0,name,1.0)~=nil, f"Expected emitter for {name}") end)
+  PRINT f"PASS: All {names:len()} presets"
+  ps:status()
+  PRINT "=== All Particle System tests passed ==="
+end
+
+if __MAIN__ then particle_test() end

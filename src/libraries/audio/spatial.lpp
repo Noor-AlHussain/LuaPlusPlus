@@ -1,0 +1,243 @@
+-- Lua++ Spatial Audio Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 05 -- audio/spatial.lpp
+
+-- ============================================================
+-- AUDIO LISTENER -- the ears in the world (usually camera/player)
+-- ============================================================
+
+Class AudioListener
+    var position    = nil
+    var velocity    = nil
+    var forward     = nil
+    var up          = nil
+    var dopplerFactor = 1.0
+
+    func init()
+        self.position = Vec3()
+        self.velocity = Vec3()
+        self.forward  = Vec3()
+        self.forward.z = -1
+        self.up       = Vec3()
+        self.up.y     = 1
+    end
+
+    func setPosition(x, y, z)
+        self.position.x = x
+        self.position.y = y
+        self.position.z = z ?? 0
+        return self
+    end
+
+    func setVelocity(vx, vy, vz)
+        self.velocity.x = vx
+        self.velocity.y = vy
+        self.velocity.z = vz ?? 0
+        return self
+    end
+
+    func setOrientation(fx, fy, fz, ux, uy, uz)
+        self.forward.x = fx  self.forward.y = fy  self.forward.z = fz ?? 0
+        self.up.x = ux ?? 0  self.up.y = uy ?? 1  self.up.z = uz ?? 0
+        return self
+    end
+
+    func toString()
+        return f"AudioListener[{self.position.x}, {self.position.y}, {self.position.z}]"
+    end
+end
+
+-- ============================================================
+-- AUDIO SOURCE -- a 3D positioned sound emitter
+-- ============================================================
+
+Class AudioSource
+    var position      = nil
+    var velocity      = nil
+    var sound         = nil
+    var volume        = 1.0
+    var pitch         = 1.0
+    var minDistance   = 1.0
+    var maxDistance   = 100.0
+    var rolloff       = 1.0
+    var looping       = false
+    var playing       = false
+    var paused        = false
+    var attenuation   = "linear"  -- linear, inverse, exponential
+    var directional   = false
+    var coneInner     = 360.0
+    var coneOuter     = 360.0
+    var coneOuterGain = 0.0
+    var elapsed       = 0
+
+    func init()
+        self.position = Vec3()
+        self.velocity = Vec3()
+    end
+
+    func setPosition(x, y, z)
+        self.position.x = x
+        self.position.y = y
+        self.position.z = z ?? 0
+        return self
+    end
+
+    func setSound(snd)
+        self.sound = snd
+        return self
+    end
+
+    func play()
+        self.playing = true
+        self.paused  = false
+        self.elapsed = 0
+        return self
+    end
+
+    func stop()
+        self.playing = false
+        self.paused  = false
+        self.elapsed = 0
+        return self
+    end
+
+    func pause()
+        IF self.playing THEN
+            self.playing = false
+            self.paused  = true
+        END
+        return self
+    end
+
+    func resume()
+        IF self.paused THEN
+            self.playing = true
+            self.paused  = false
+        END
+        return self
+    end
+
+    -- Calculate effective volume based on listener distance
+    func calcVolume(listener)
+        var dx   = self.position.x - listener.position.x
+        var dy   = self.position.y - listener.position.y
+        var dz   = self.position.z - listener.position.z
+        var dist = sqrt(dx*dx + dy*dy + dz*dz)
+
+        IF dist <= self.minDistance THEN return self.volume END
+        IF dist >= self.maxDistance THEN return 0 END
+
+        var gain = 0
+        IF self.attenuation == "linear" THEN
+            gain = 1 - self.rolloff * (dist - self.minDistance) /
+                       (self.maxDistance - self.minDistance)
+        ELSEIF self.attenuation == "inverse" THEN
+            gain = self.minDistance /
+                   (self.minDistance + self.rolloff * (dist - self.minDistance))
+        ELSE
+            gain = (self.minDistance / dist) ^ self.rolloff
+        END
+
+        return self.volume * MathUtils.clamp(gain, 0, 1)
+    end
+
+    -- Calculate stereo pan based on listener position
+    func calcPan(listener)
+        var dx = self.position.x - listener.position.x
+        var dist = abs(dx)
+        IF dist < 0.001 THEN return 0 END
+        var pan = dx / self.maxDistance
+        return MathUtils.clamp(pan, -1, 1)
+    end
+
+    func update(dt, listener)
+        IF not self.playing THEN return END
+        self.elapsed = self.elapsed + dt
+
+        IF self.sound != nil and self.elapsed >= self.sound.duration THEN
+            IF self.looping THEN
+                self.elapsed = 0
+            ELSE
+                self.playing = false
+                self.elapsed = 0
+            END
+        END
+    end
+
+    func setMinDistance(d)   self.minDistance = d   return self end
+    func setMaxDistance(d)   self.maxDistance = d   return self end
+    func setRolloff(r)       self.rolloff = r        return self end
+    func setLooping(l)       self.looping = l        return self end
+    func setVolume(v)        self.volume = v         return self end
+    func setPitch(p)         self.pitch = p          return self end
+    func setAttenuation(a)   self.attenuation = a    return self end
+
+    func isPlaying()  return self.playing end
+    func isDone()     return not self.playing and not self.paused end
+
+    func toString()
+        return f"AudioSource[{self.position.x},{self.position.y},{self.position.z}]"
+    end
+end
+
+-- ============================================================
+-- SPATIAL AUDIO MANAGER
+-- ============================================================
+
+Class SpatialAudio
+    var listener  = nil
+    var sources   = nil
+    var sfx       = nil
+    var maxSources = 64
+
+    func init(sfxManager)
+        self.listener = AudioListener()
+        self.listener.init()
+        self.sources  = ArrayList()
+        self.sfx      = sfxManager
+    end
+
+    func createSource()
+        var src = AudioSource()
+        src.init()
+        self.sources.push(src)
+        return src
+    end
+
+    func removeSource(src)
+        src.stop()
+        self.sources.remove(src)
+    end
+
+    func setListener(x, y, z)
+        self.listener.setPosition(x, y, z)
+        return self
+    end
+
+    func playAt(soundName, x, y, z)
+        var src = self.createSource()
+        var snd = self.sfx.getSound(soundName)
+        src.setSound(snd)
+        src.setPosition(x, y, z ?? 0)
+        src.play()
+        return src
+    end
+
+    func update(dt)
+        var alive = ArrayList()
+        FOR i = 1, self.sources.size DO
+            var src = self.sources.get(i)
+            src.update(dt, self.listener)
+            IF not src.isDone() THEN
+                alive.push(src)
+            END
+        END
+        self.sources = alive
+    end
+
+    func activeCount() return self.sources.size end
+
+    func toString()
+        return f"SpatialAudio[sources={self.activeCount()}]"
+    end
+end

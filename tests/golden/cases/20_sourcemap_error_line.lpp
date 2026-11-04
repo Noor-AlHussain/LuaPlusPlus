@@ -1,0 +1,6 @@
+func greet(name)
+    return "Hello " .. name
+end
+
+PRINT "before"
+greet(nil)

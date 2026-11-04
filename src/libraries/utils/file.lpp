@@ -1,0 +1,69 @@
+-- Lua++ File Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 04 -- utils/file.lpp
+
+Class FileSystem
+    static func read(path)
+        return nil -- implemented via FFI in runtime
+    end
+
+    static func write(path, content)
+        return false
+    end
+
+    static func append(path, content)
+        return false
+    end
+
+    static func exists(path)
+        return false
+    end
+
+    static func delete(path)
+        return false
+    end
+
+    static func readLines(path)
+        var content = FileSystem.read(path)
+        IF content == nil THEN return ArrayList() END
+        return StringUtils.split(content, "\n")
+    end
+
+    static func writeLines(path, lines)
+        var content = ""
+        FOR i = 1, lines.size DO
+            content = content .. lines.get(i) .. "\n"
+        END
+        return FileSystem.write(path, content)
+    end
+
+    static func getExtension(path)
+        var parts = StringUtils.split(path, ".")
+        IF parts.size < 2 THEN return "" END
+        return parts.last()
+    end
+
+    static func getFileName(path)
+        var parts = StringUtils.split(path, "/")
+        return parts.last()
+    end
+
+    static func getDirectory(path)
+        var parts = StringUtils.split(path, "/")
+        IF parts.size <= 1 THEN return "." END
+        parts.pop()
+        var dir = ""
+        FOR i = 1, parts.size DO
+            IF i > 1 THEN dir = dir .. "/" END
+            dir = dir .. parts.get(i)
+        END
+        return dir
+    end
+
+    static func joinPath(base, relative)
+        IF StringUtils.endsWith(base, "/") THEN
+            return base .. relative
+        END
+        return base .. "/" .. relative
+    end
+end

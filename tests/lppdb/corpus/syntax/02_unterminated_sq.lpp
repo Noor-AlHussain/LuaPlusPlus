@@ -1,0 +1,3 @@
+-- expect: LPP0003 line=2
+var s = 'oops
+PRINT(s)

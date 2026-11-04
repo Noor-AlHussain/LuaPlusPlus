@@ -1,0 +1,632 @@
+-- Lua++ AI State Machine Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 07 -- ai/statemachine.lpp
+-- FSM, Behavior Tree, NPC Steering, Vision
+
+-- ============================================================
+-- STATE -- single FSM state
+-- ============================================================
+
+Class State
+    var name      = "unnamed"
+    var onEnter   = nil
+    var onExit    = nil
+    var onUpdate  = nil
+    var transitions = nil
+
+    func init(stateName)
+        self.name        = stateName ?? "unnamed"
+        self.transitions = ArrayList()
+    end
+
+    func addTransition(condition, targetState)
+        self.transitions.push({
+            condition = condition,
+            target    = targetState
+        })
+        return self
+    end
+
+    func enter(machine, prevState)
+        IF self.onEnter != nil THEN
+            self.onEnter(machine, prevState)
+        END
+    end
+
+    func exit(machine, nextState)
+        IF self.onExit != nil THEN
+            self.onExit(machine, nextState)
+        END
+    end
+
+    func update(machine, dt)
+        IF self.onUpdate != nil THEN
+            self.onUpdate(machine, dt)
+        END
+        -- check transitions
+        FOR i = 1, self.transitions.size DO
+            var t = self.transitions.get(i)
+            IF t.condition(machine) THEN
+                return t.target
+            END
+        END
+        return nil
+    end
+
+    func setOnEnter(fn)  self.onEnter  = fn  return self end
+    func setOnExit(fn)   self.onExit   = fn  return self end
+    func setOnUpdate(fn) self.onUpdate = fn  return self end
+
+    func toString()
+        return f"State[{self.name}]"
+    end
+end
+
+-- ============================================================
+-- FINITE STATE MACHINE
+-- ============================================================
+
+Class FSM
+    var states      = nil
+    var current     = nil
+    var previous    = nil
+    var owner       = nil
+    var history     = nil
+    var maxHistory  = 10
+    var globalData  = nil
+    var onTransition = nil
+
+    func init(owner)
+        self.owner      = owner
+        self.states     = {}
+        self.current    = nil
+        self.previous   = nil
+        self.history    = ArrayList()
+        self.globalData = {}
+    end
+
+    func addState(state)
+        self.states[state.name] = state
+        IF self.current == nil THEN
+            self.current = state
+        END
+        return self
+    end
+
+    func setState(name)
+        var next = self.states[name]
+        IF next == nil THEN return false END
+        IF self.current != nil THEN
+            self.current.exit(self, next)
+        END
+        self.previous = self.current
+        self.current  = next
+        -- add to history
+        self.history.push(name)
+        IF self.history.size > self.maxHistory THEN
+            self.history.skip(1)
+        END
+        self.current.enter(self, self.previous)
+        IF self.onTransition != nil THEN
+            self.onTransition(self.previous, self.current)
+        END
+        return true
+    end
+
+    func update(dt)
+        IF self.current == nil THEN return END
+        var next = self.current.update(self, dt)
+        IF next != nil THEN
+            self.setState(next)
+        END
+    end
+
+    func getCurrentName()
+        IF self.current == nil THEN return "none" END
+        return self.current.name
+    end
+
+    func is(stateName)
+        IF self.current == nil THEN return false END
+        return self.current.name == stateName
+    end
+
+    func wasIn(stateName)
+        IF self.previous == nil THEN return false END
+        return self.previous.name == stateName
+    end
+
+    func set(key, value)
+        self.globalData[key] = value
+        return self
+    end
+
+    func get(key)
+        return self.globalData[key]
+    end
+
+    func setOnTransition(fn) self.onTransition = fn return self end
+
+    func toString()
+        return f"FSM[current={self.getCurrentName()}]"
+    end
+end
+
+-- ============================================================
+-- BEHAVIOR TREE NODES
+-- ============================================================
+
+Class BTResult
+    static var SUCCESS = "success"
+    static var FAILURE = "failure"
+    static var RUNNING = "running"
+end
+
+Class BTNode
+    var name     = "node"
+    var children = nil
+    var parent   = nil
+
+    func init(nodeName)
+        self.name     = nodeName ?? "node"
+        self.children = ArrayList()
+    end
+
+    func addChild(child)
+        child.parent = self
+        self.children.push(child)
+        return self
+    end
+
+    func tick(blackboard, dt)
+        return BTResult.SUCCESS
+    end
+
+    func toString()
+        return f"BTNode[{self.name}]"
+    end
+end
+
+-- Sequence: all children must succeed (AND)
+Class BTSequence extends BTNode
+    var currentChild = 0
+
+    func init(name)
+        self.name        = name ?? "sequence"
+        self.children    = ArrayList()
+        self.currentChild = 0
+    end
+
+    func tick(blackboard, dt)
+        WHILE self.currentChild < self.children.size DO
+            var child  = self.children.get(self.currentChild + 1)
+            var result = child.tick(blackboard, dt)
+            IF result == BTResult.FAILURE THEN
+                self.currentChild = 0
+                return BTResult.FAILURE
+            END
+            IF result == BTResult.RUNNING THEN
+                return BTResult.RUNNING
+            END
+            self.currentChild += 1
+        END
+        self.currentChild = 0
+        return BTResult.SUCCESS
+    end
+end
+
+-- Selector: first child that succeeds wins (OR)
+Class BTSelector extends BTNode
+    var currentChild = 0
+
+    func init(name)
+        self.name        = name ?? "selector"
+        self.children    = ArrayList()
+        self.currentChild = 0
+    end
+
+    func tick(blackboard, dt)
+        WHILE self.currentChild < self.children.size DO
+            var child  = self.children.get(self.currentChild + 1)
+            var result = child.tick(blackboard, dt)
+            IF result == BTResult.SUCCESS THEN
+                self.currentChild = 0
+                return BTResult.SUCCESS
+            END
+            IF result == BTResult.RUNNING THEN
+                return BTResult.RUNNING
+            END
+            self.currentChild += 1
+        END
+        self.currentChild = 0
+        return BTResult.FAILURE
+    end
+end
+
+-- Parallel: runs all children simultaneously
+Class BTParallel extends BTNode
+    var successThreshold = 1   -- how many must succeed
+
+    func init(name, threshold)
+        self.name             = name      ?? "parallel"
+        self.children         = ArrayList()
+        self.successThreshold = threshold ?? 1
+    end
+
+    func tick(blackboard, dt)
+        var successes = 0
+        var failures  = 0
+        FOR i = 1, self.children.size DO
+            var result = self.children.get(i).tick(blackboard, dt)
+            IF result == BTResult.SUCCESS THEN successes += 1 END
+            IF result == BTResult.FAILURE THEN failures  += 1 END
+        END
+        IF successes >= self.successThreshold THEN return BTResult.SUCCESS END
+        IF failures > self.children.size - self.successThreshold THEN
+            return BTResult.FAILURE
+        END
+        return BTResult.RUNNING
+    end
+end
+
+-- Decorator: modifies child result
+Class BTInvert extends BTNode
+    func init(name)
+        self.name     = name ?? "invert"
+        self.children = ArrayList()
+    end
+
+    func tick(blackboard, dt)
+        IF self.children.isEmpty() THEN return BTResult.FAILURE END
+        var result = self.children.get(1).tick(blackboard, dt)
+        IF result == BTResult.SUCCESS THEN return BTResult.FAILURE END
+        IF result == BTResult.FAILURE THEN return BTResult.SUCCESS END
+        return BTResult.RUNNING
+    end
+end
+
+Class BTRepeat extends BTNode
+    var count    = -1   -- -1 = infinite
+    var executed = 0
+
+    func init(name, n)
+        self.name     = name ?? "repeat"
+        self.count    = n    ?? -1
+        self.children = ArrayList()
+        self.executed = 0
+    end
+
+    func tick(blackboard, dt)
+        IF self.children.isEmpty() THEN return BTResult.FAILURE END
+        IF self.count >= 0 and self.executed >= self.count THEN
+            self.executed = 0
+            return BTResult.SUCCESS
+        END
+        var result = self.children.get(1).tick(blackboard, dt)
+        IF result != BTResult.RUNNING THEN
+            self.executed += 1
+        END
+        return BTResult.RUNNING
+    end
+end
+
+-- Action leaf node
+Class BTAction extends BTNode
+    var action = nil
+
+    func init(name, fn)
+        self.name     = name ?? "action"
+        self.action   = fn
+        self.children = ArrayList()
+    end
+
+    func tick(blackboard, dt)
+        IF self.action == nil THEN return BTResult.SUCCESS END
+        return self.action(blackboard, dt)
+    end
+end
+
+-- Condition leaf node
+Class BTCondition extends BTNode
+    var condition = nil
+
+    func init(name, fn)
+        self.name      = name ?? "condition"
+        self.condition = fn
+        self.children  = ArrayList()
+    end
+
+    func tick(blackboard, dt)
+        IF self.condition == nil THEN return BTResult.FAILURE END
+        IF self.condition(blackboard) THEN return BTResult.SUCCESS END
+        return BTResult.FAILURE
+    end
+end
+
+-- ============================================================
+-- BLACKBOARD -- shared AI memory
+-- ============================================================
+
+Class Blackboard
+    var data     = nil
+    var owner    = nil
+    var debug    = false
+
+    func init(owner)
+        self.owner = owner
+        self.data  = {}
+    end
+
+    func set(key, value)
+        self.data[key] = value
+        return self
+    end
+
+    func get(key)
+        return self.data[key]
+    end
+
+    func has(key)
+        return self.data[key] != nil
+    end
+
+    func remove(key)
+        self.data[key] = nil
+        return self
+    end
+
+    func getOrDefault(key, default)
+        var v = self.data[key]
+        IF v == nil THEN return default END
+        return v
+    end
+
+    func toString()
+        return f"Blackboard[owner={self.owner}]"
+    end
+end
+
+-- ============================================================
+-- BEHAVIOR TREE
+-- ============================================================
+
+Class BehaviorTree
+    var root        = nil
+    var blackboard  = nil
+    var lastResult  = nil
+    var tickCount   = 0
+
+    func init(owner)
+        self.blackboard = Blackboard()
+        self.blackboard.init(owner)
+        self.lastResult = BTResult.SUCCESS
+        self.tickCount  = 0
+    end
+
+    func setRoot(node)
+        self.root = node
+        return self
+    end
+
+    func tick(dt)
+        IF self.root == nil THEN return BTResult.FAILURE END
+        self.tickCount  += 1
+        self.lastResult = self.root.tick(self.blackboard, dt)
+        return self.lastResult
+    end
+
+    func set(key, value)
+        self.blackboard.set(key, value)
+        return self
+    end
+
+    func get(key)
+        return self.blackboard.get(key)
+    end
+
+    func isRunning()
+        return self.lastResult == BTResult.RUNNING
+    end
+
+    func toString()
+        return f"BehaviorTree[ticks={self.tickCount} last={self.lastResult}]"
+    end
+end
+
+-- ============================================================
+-- NPC STEERING -- movement behaviors
+-- ============================================================
+
+Class Steering
+    static func seek(body, targetX, targetY, maxSpeed)
+        var dx     = targetX - body.x
+        var dy     = targetY - body.y
+        var dist   = sqrt(dx * dx + dy * dy)
+        IF dist < 0.001 THEN return Vec2() END
+        var desired = Vec2()
+        desired.x   = (dx / dist) * maxSpeed
+        desired.y   = (dy / dist) * maxSpeed
+        var steer = Vec2()
+        steer.x = desired.x - body.vx
+        steer.y = desired.y - body.vy
+        return steer
+    end
+
+    static func flee(body, threatX, threatY, maxSpeed)
+        var dx   = body.x - threatX
+        var dy   = body.y - threatY
+        var dist = sqrt(dx * dx + dy * dy)
+        IF dist < 0.001 THEN return Vec2() END
+        var steer = Vec2()
+        steer.x = (dx / dist) * maxSpeed - body.vx
+        steer.y = (dy / dist) * maxSpeed - body.vy
+        return steer
+    end
+
+    static func arrive(body, targetX, targetY, maxSpeed, slowRadius)
+        var dx   = targetX - body.x
+        var dy   = targetY - body.y
+        var dist = sqrt(dx * dx + dy * dy)
+        IF dist < 0.001 THEN return Vec2() END
+        var speed = maxSpeed
+        IF dist < slowRadius THEN
+            speed = maxSpeed * (dist / slowRadius)
+        END
+        var desired = Vec2()
+        desired.x   = (dx / dist) * speed
+        desired.y   = (dy / dist) * speed
+        var steer = Vec2()
+        steer.x = desired.x - body.vx
+        steer.y = desired.y - body.vy
+        return steer
+    end
+
+    static func wander(body, wanderRadius, wanderDist, wanderJitter, wanderAngle)
+        var na = wanderAngle + (random() * 2 - 1) * wanderJitter
+        var tx = body.x + cos(body.angle) * wanderDist + cos(na) * wanderRadius
+        var ty = body.y + sin(body.angle) * wanderDist + sin(na) * wanderRadius
+        return Steering.seek(body, tx, ty, 100)
+    end
+
+    static func separation(body, neighbors, minDist)
+        var fx = 0  var fy = 0
+        FOR i = 1, neighbors.size DO
+            var other = neighbors.get(i)
+            IF other != body THEN
+                var dx   = body.x - other.x
+                var dy   = body.y - other.y
+                var dist = sqrt(dx * dx + dy * dy)
+                IF dist < minDist and dist > 0.001 THEN
+                    fx = fx + (dx / dist) * (minDist - dist)
+                    fy = fy + (dy / dist) * (minDist - dist)
+                END
+            END
+        END
+        var s = Vec2()
+        s.x = fx  s.y = fy
+        return s
+    end
+
+    static func cohesion(body, neighbors, maxSpeed)
+        IF neighbors.isEmpty() THEN return Vec2() END
+        var cx = 0  var cy = 0
+        FOR i = 1, neighbors.size DO
+            var other = neighbors.get(i)
+            cx += other.x  cy += other.y
+        END
+        cx = cx / neighbors.size
+        cy = cy / neighbors.size
+        return Steering.seek(body, cx, cy, maxSpeed)
+    end
+
+    static func alignment(body, neighbors, maxSpeed)
+        IF neighbors.isEmpty() THEN return Vec2() END
+        var avgVx = 0  var avgVy = 0
+        FOR i = 1, neighbors.size DO
+            var other = neighbors.get(i)
+            avgVx += other.vx  avgVy += other.vy
+        END
+        avgVx = avgVx / neighbors.size
+        avgVy = avgVy / neighbors.size
+        var len = sqrt(avgVx * avgVx + avgVy * avgVy)
+        IF len < 0.001 THEN return Vec2() END
+        var s = Vec2()
+        s.x = (avgVx / len) * maxSpeed - body.vx
+        s.y = (avgVy / len) * maxSpeed - body.vy
+        return s
+    end
+
+    static func followPath(body, path, arriveRadius, maxSpeed)
+        IF path == nil or path.isEmpty() THEN return Vec2() end
+        var target = path.first()
+        var dx     = target.x - body.x
+        var dy     = target.y - body.y
+        var dist   = sqrt(dx * dx + dy * dy)
+        IF dist < arriveRadius THEN
+            path.skip(1)
+            IF path.isEmpty() THEN return Vec2() END
+            target = path.first()
+        END
+        return Steering.seek(body, target.x, target.y, maxSpeed)
+    end
+end
+
+-- ============================================================
+-- NPC -- non-player character base class
+-- ============================================================
+
+Class NPC
+    var x        = 0
+    var y        = 0
+    var vx       = 0
+    var vy       = 0
+    var angle    = 0
+    var speed    = 100
+    var maxForce = 500
+    var health   = 100
+    var active   = true
+    var fsm      = nil
+    var bt       = nil
+    var name     = "NPC"
+    var target   = nil
+    var path     = nil
+    var vision   = 200
+    var alertness = 0     -- 0=idle 1=alert 2=combat
+
+    func init(nx, ny)
+        self.x = nx ?? 0
+        self.y = ny ?? 0
+        self.fsm = FSM()
+        self.fsm.init(self)
+    end
+
+    func applySteer(steerX, steerY, dt)
+        var len = sqrt(steerX * steerX + steerY * steerY)
+        IF len > self.maxForce THEN
+            steerX = steerX / len * self.maxForce
+            steerY = steerY / len * self.maxForce
+        END
+        self.vx = self.vx + steerX * dt
+        self.vy = self.vy + steerY * dt
+        var spd = sqrt(self.vx * self.vx + self.vy * self.vy)
+        IF spd > self.speed THEN
+            self.vx = self.vx / spd * self.speed
+            self.vy = self.vy / spd * self.speed
+        END
+    end
+
+    func moveToward(tx, ty, dt)
+        var steer = Steering.seek(self, tx, ty, self.speed)
+        self.applySteer(steer.x, steer.y, dt)
+        self.x = self.x + self.vx * dt
+        self.y = self.y + self.vy * dt
+        IF abs(self.vx) > 0.001 or abs(self.vy) > 0.001 THEN
+            self.angle = atan2(self.vy, self.vx)
+        END
+    end
+
+    func canSee(ox, oy)
+        var dx   = ox - self.x
+        var dy   = oy - self.y
+        var dist = sqrt(dx * dx + dy * dy)
+        return dist <= self.vision
+    end
+
+    func distanceTo(ox, oy)
+        var dx = ox - self.x
+        var dy = oy - self.y
+        return sqrt(dx * dx + dy * dy)
+    end
+
+    func update(dt)
+        IF not self.active THEN return END
+        IF self.fsm != nil THEN self.fsm.update(dt) END
+        IF self.bt  != nil THEN self.bt.tick(dt) END
+    end
+
+    func isAlive()  return self.active and self.health > 0 end
+
+    func toString()
+        return f"NPC[{self.name}] ({self.x},{self.y}) hp={self.health}"
+    end
+end

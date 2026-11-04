@@ -1,0 +1,7 @@
+var a = 10
+a += 5
+PRINT a
+a -= 3
+PRINT a
+a *= 2
+PRINT a

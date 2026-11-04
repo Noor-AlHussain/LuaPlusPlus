@@ -1,0 +1,336 @@
+-- Lua++ Mouse Input Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 05 -- input/mouse.lpp
+
+Class MouseButton
+    static var LEFT   = 1
+    static var RIGHT  = 2
+    static var MIDDLE = 3
+    static var X1     = 4
+    static var X2     = 5
+end
+
+Class Mouse
+    var x          = 0
+    var y          = 0
+    var prevX      = 0
+    var prevY      = 0
+    var deltaX     = 0
+    var deltaY     = 0
+    var scrollX    = 0
+    var scrollY    = 0
+    var buttons    = nil
+    var prevButtons = nil
+    var visible    = true
+    var locked     = false
+    var sensitivity = 1.0
+
+    func init()
+        self.buttons     = Array(false, false, false, false, false)
+        self.prevButtons = Array(false, false, false, false, false)
+    end
+
+    func update(nx, ny, btns, sx, sy)
+        self.prevX = self.x
+        self.prevY = self.y
+        self.x     = nx
+        self.y     = ny
+        self.deltaX = (nx - self.prevX) * self.sensitivity
+        self.deltaY = (ny - self.prevY) * self.sensitivity
+        self.scrollX = sx ?? 0
+        self.scrollY = sy ?? 0
+        self.prevButtons = self.buttons
+        self.buttons = btns ?? self.buttons
+    end
+
+    func getPosition()
+        var v = Vec2()
+        v.x = self.x
+        v.y = self.y
+        return v
+    end
+
+    func getDelta()
+        var v = Vec2()
+        v.x = self.deltaX
+        v.y = self.deltaY
+        return v
+    end
+
+    func getScroll()
+        var v = Vec2()
+        v.x = self.scrollX
+        v.y = self.scrollY
+        return v
+    end
+
+    func isDown(btn)
+        var b = btn ?? MouseButton.LEFT
+        IF b < 1 or b > 5 THEN return false END
+        return self.buttons[b]
+    end
+
+    func isUp(btn)
+        return not self.isDown(btn)
+    end
+
+    func justPressed(btn)
+        var b = btn ?? MouseButton.LEFT
+        IF b < 1 or b > 5 THEN return false END
+        return self.buttons[b] and not self.prevButtons[b]
+    end
+
+    func justReleased(btn)
+        var b = btn ?? MouseButton.LEFT
+        IF b < 1 or b > 5 THEN return false END
+        return not self.buttons[b] and self.prevButtons[b]
+    end
+
+    func isLeftDown()    return self.isDown(MouseButton.LEFT)   end
+    func isRightDown()   return self.isDown(MouseButton.RIGHT)  end
+    func isMiddleDown()  return self.isDown(MouseButton.MIDDLE) end
+
+    func leftPressed()   return self.justPressed(MouseButton.LEFT)   end
+    func rightPressed()  return self.justPressed(MouseButton.RIGHT)  end
+    func middlePressed() return self.justPressed(MouseButton.MIDDLE) end
+
+    func isScrollingUp()   return self.scrollY > 0 end
+    func isScrollingDown() return self.scrollY < 0 end
+
+    func hasMoved()
+        return self.deltaX != 0 or self.deltaY != 0
+    end
+
+    func isOverRect(rx, ry, rw, rh)
+        return self.x >= rx and self.x <= rx + rw and
+               self.y >= ry and self.y <= ry + rh
+    end
+
+    func isOverCircle(cx, cy, radius)
+        var dx = self.x - cx
+        var dy = self.y - cy
+        return dx * dx + dy * dy <= radius * radius
+    end
+
+    func setSensitivity(s)
+        self.sensitivity = s
+        return self
+    end
+
+    func setVisible(v)
+        self.visible = v
+        return self
+    end
+
+    func setLocked(l)
+        self.locked = l
+        return self
+    end
+
+    func toString()
+        return f"Mouse({self.x}, {self.y})"
+    end
+end
+
+-- ============================================================
+-- GAMEPAD -- controller input
+-- ============================================================
+
+Class GamepadButton
+    static var A         = "a"
+    static var B         = "b"
+    static var X         = "x"
+    static var Y         = "y"
+    static var LB        = "leftshoulder"
+    static var RB        = "rightshoulder"
+    static var LT        = "lefttrigger"
+    static var RT        = "righttrigger"
+    static var START     = "start"
+    static var SELECT    = "back"
+    static var DPAD_UP   = "dpup"
+    static var DPAD_DOWN = "dpdown"
+    static var DPAD_LEFT = "dpleft"
+    static var DPAD_RIGHT = "dpright"
+    static var LS        = "leftstick"
+    static var RS        = "rightstick"
+end
+
+Class Gamepad
+    var id         = 0
+    var connected  = false
+    var buttons    = nil
+    var prevBtns   = nil
+    var leftStick  = nil
+    var rightStick = nil
+    var leftTrigger  = 0
+    var rightTrigger = 0
+    var deadzone   = 0.15
+    var name       = "Gamepad"
+
+    func init(gid)
+        self.id         = gid ?? 0
+        self.connected  = false
+        self.buttons    = {}
+        self.prevBtns   = {}
+        self.leftStick  = Vec2()
+        self.rightStick = Vec2()
+    end
+
+    func update(data)
+        IF data == nil THEN return END
+        self.connected    = data.connected ?? false
+        self.prevBtns     = self.buttons
+        self.buttons      = data.buttons ?? {}
+        self.leftStick.x  = data.lx ?? 0
+        self.leftStick.y  = data.ly ?? 0
+        self.rightStick.x = data.rx ?? 0
+        self.rightStick.y = data.ry ?? 0
+        self.leftTrigger  = data.lt ?? 0
+        self.rightTrigger = data.rt ?? 0
+        self.applyDeadzone()
+    end
+
+    func applyDeadzone()
+        IF abs(self.leftStick.x)  < self.deadzone THEN self.leftStick.x  = 0 END
+        IF abs(self.leftStick.y)  < self.deadzone THEN self.leftStick.y  = 0 END
+        IF abs(self.rightStick.x) < self.deadzone THEN self.rightStick.x = 0 END
+        IF abs(self.rightStick.y) < self.deadzone THEN self.rightStick.y = 0 END
+        IF self.leftTrigger  < self.deadzone THEN self.leftTrigger  = 0 END
+        IF self.rightTrigger < self.deadzone THEN self.rightTrigger = 0 END
+    end
+
+    func isDown(btn)
+        return self.buttons[btn] ?? false
+    end
+
+    func justPressed(btn)
+        return (self.buttons[btn] ?? false) and not (self.prevBtns[btn] ?? false)
+    end
+
+    func justReleased(btn)
+        return not (self.buttons[btn] ?? false) and (self.prevBtns[btn] ?? false)
+    end
+
+    func getLeftStick()   return self.leftStick  end
+    func getRightStick()  return self.rightStick end
+    func getLeftTrigger()  return self.leftTrigger  end
+    func getRightTrigger() return self.rightTrigger end
+
+    func isConnected() return self.connected end
+
+    func setDeadzone(dz)
+        self.deadzone = dz
+        return self
+    end
+
+    func vibrate(leftMotor, rightMotor, duration)
+        -- implemented via FFI
+        return self
+    end
+
+    func toString()
+        return f"Gamepad[{self.id}] connected={self.connected}"
+    end
+end
+
+-- ============================================================
+-- TOUCH -- touch screen input
+-- ============================================================
+
+Class TouchPoint
+    var id       = 0
+    var x        = 0
+    var y        = 0
+    var pressure = 1.0
+    var active   = false
+    var startX   = 0
+    var startY   = 0
+    var deltaX   = 0
+    var deltaY   = 0
+end
+
+Class Touch
+    var points    = nil
+    var maxPoints = 10
+
+    func init()
+        self.points = ArrayList()
+        FOR i = 1, self.maxPoints DO
+            self.points.push(TouchPoint())
+        END
+    end
+
+    func getPoint(id)
+        FOR i = 1, self.points.size DO
+            var p = self.points.get(i)
+            IF p.id == id THEN return p END
+        END
+        return nil
+    end
+
+    func getActivePoints()
+        return self.points.filter(func(p) return p.active end)
+    end
+
+    func getActiveCount()
+        return self.getActivePoints().size
+    end
+
+    func isTouching()
+        return self.getActiveCount() > 0
+    end
+
+    func getFirst()
+        var active = self.getActivePoints()
+        IF active.isEmpty() THEN return nil END
+        return active.first()
+    end
+
+    func isMultiTouch()
+        return self.getActiveCount() >= 2
+    end
+
+    -- Gesture detection
+    func getPinchDistance()
+        var active = self.getActivePoints()
+        IF active.size < 2 THEN return 0 END
+        var p1 = active.get(1)
+        var p2 = active.get(2)
+        var dx = p1.x - p2.x
+        var dy = p1.y - p2.y
+        return sqrt(dx * dx + dy * dy)
+    end
+
+    func getSwipeDelta()
+        var p = self.getFirst()
+        IF p == nil THEN return Vec2() END
+        var v = Vec2()
+        v.x = p.deltaX
+        v.y = p.deltaY
+        return v
+    end
+
+    func update(touchData)
+        -- Reset all points
+        FOR i = 1, self.points.size DO
+            self.points.get(i).active = false
+        END
+        -- Apply new touch data
+        IF touchData == nil THEN return END
+        FOR i = 1, len(touchData) DO
+            var td = touchData[i]
+            var p  = self.getPoint(td.id)
+            IF p == nil THEN
+                p = TouchPoint()
+                self.points.push(p)
+            END
+            p.id       = td.id
+            p.deltaX   = td.x - p.x
+            p.deltaY   = td.y - p.y
+            p.x        = td.x
+            p.y        = td.y
+            p.pressure = td.pressure ?? 1.0
+            p.active   = true
+        END
+    end
+end

@@ -1,0 +1,11 @@
+var a = 10
+var hot = true
+var cold = false
+PRINT hot ? 1 : 2
+PRINT hot ? "y" : "n"
+PRINT cold ? a : 0
+PRINT cold ? a : -1
+PRINT cold ? a : nil
+PRINT cold ? a : not hot
+var t = cold ? a : {}
+PRINT #t

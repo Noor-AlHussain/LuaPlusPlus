@@ -1,0 +1,7 @@
+-- expect: LPP1002 line=7
+Class K
+    func get() return 7 end
+end
+var k = new K()
+PRINT(1)
+PRINT k : get()

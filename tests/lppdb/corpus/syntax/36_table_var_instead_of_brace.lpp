@@ -1,0 +1,4 @@
+-- expect: LPP1003 line=3
+var o = {x = 1, y = 2
+var hot = true
+PRINT(hot)

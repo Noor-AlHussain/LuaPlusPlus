@@ -1,0 +1,5 @@
+var x = 5
+MATCH x
+    CASE 1 PRINT "one"
+    CASE _ PRINT "fallback"
+END

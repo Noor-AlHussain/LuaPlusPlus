@@ -1,0 +1,5 @@
+-- expect: LPP1005 line=3
+-- expect: LPP1005 line=4
+var = 1
+var = 2
+PRINT "x"

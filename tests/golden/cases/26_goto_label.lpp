@@ -1,0 +1,14 @@
+var arr = Array(1, 2, 3, 4, 5)
+var kept = Array()
+
+FOR i = 1, arr:len() DO
+  var v = arr:get(i)
+  if v == 3 then goto skip_v end
+  kept:push(v)
+  ::skip_v::
+END
+
+PRINT kept:len()
+FOR i = 1, kept:len() DO
+  PRINT kept:get(i)
+END

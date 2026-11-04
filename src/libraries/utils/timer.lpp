@@ -1,0 +1,388 @@
+-- Lua++ Timer Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 04 -- utils/timer.lpp
+--
+-- Game timing utilities:
+-- Timer, Stopwatch, Clock, Tween, Scheduler
+
+-- ============================================================
+-- TIMER -- countdown timer
+-- ============================================================
+
+Class Timer
+    var duration    = 1
+    var elapsed     = 0
+    var running     = false
+    var looping     = false
+    var onComplete  = nil
+    var onTick      = nil
+
+    func init(dur, loop)
+        self.duration = dur ?? 1
+        self.looping  = loop ?? false
+        self.elapsed  = 0
+        self.running  = false
+    end
+
+    func start()
+        self.running = true
+        self.elapsed = 0
+        return self
+    end
+
+    func stop()
+        self.running = false
+        return self
+    end
+
+    func pause()
+        self.running = false
+        return self
+    end
+
+    func resume()
+        self.running = true
+        return self
+    end
+
+    func reset()
+        self.elapsed = 0
+        self.running = false
+        return self
+    end
+
+    func restart()
+        self.elapsed = 0
+        self.running = true
+        return self
+    end
+
+    func update(dt)
+        IF not self.running THEN return self END
+        self.elapsed = self.elapsed + dt
+        IF self.onTick != nil THEN
+            self.onTick(self.elapsed, self.duration)
+        END
+        IF self.elapsed >= self.duration THEN
+            IF self.onComplete != nil THEN
+                self.onComplete()
+            END
+            IF self.looping THEN
+                self.elapsed = self.elapsed - self.duration
+            ELSE
+                self.running = false
+                self.elapsed = self.duration
+            END
+        END
+        return self
+    end
+
+    func progress()
+        IF self.duration == 0 THEN return 1 END
+        var t = self.elapsed / self.duration
+        IF t > 1 THEN t = 1 END
+        IF t < 0 THEN t = 0 END
+        return t
+    end
+
+    func remaining()
+        return self.duration - self.elapsed
+    end
+
+    func isDone()
+        return not self.running and self.elapsed >= self.duration
+    end
+
+    func isRunning()
+        return self.running
+    end
+
+    func setOnComplete(fn)
+        self.onComplete = fn
+        return self
+    end
+
+    func setOnTick(fn)
+        self.onTick = fn
+        return self
+    end
+
+    func toString()
+        return f"Timer({self.elapsed}/{self.duration})"
+    end
+end
+
+-- ============================================================
+-- STOPWATCH -- measures elapsed time
+-- ============================================================
+
+Class Stopwatch
+    var startTime = 0
+    var elapsed   = 0
+    var running   = false
+    var laps      = nil
+
+    func init()
+        self.elapsed = 0
+        self.running = false
+        self.laps    = ArrayList()
+    end
+
+    func start()
+        self.running   = true
+        self.startTime = 0
+        self.elapsed   = 0
+        return self
+    end
+
+    func stop()
+        self.running = false
+        return self
+    end
+
+    func lap()
+        self.laps.push(self.elapsed)
+        return self.elapsed
+    end
+
+    func update(dt)
+        IF self.running THEN
+            self.elapsed = self.elapsed + dt
+        END
+    end
+
+    func reset()
+        self.elapsed = 0
+        self.running = false
+        self.laps.clear()
+        return self
+    end
+
+    func getElapsed()
+        return self.elapsed
+    end
+
+    func getLapCount()
+        return self.laps.size
+    end
+
+    func getLap(index)
+        return self.laps.get(index)
+    end
+
+    func getAverageLap()
+        IF self.laps.size == 0 THEN return 0 END
+        return self.laps.sum() / self.laps.size
+    end
+
+    func toString()
+        return f"Stopwatch({self.elapsed}s)"
+    end
+end
+
+-- ============================================================
+-- TWEEN -- value interpolation over time
+-- ============================================================
+
+Class Tween
+    var from      = 0
+    var to        = 0
+    var duration  = 1
+    var elapsed   = 0
+    var running   = false
+    var easingFn  = nil
+    var onUpdate  = nil
+    var onDone    = nil
+    var looping   = false
+    var pingpong  = false
+    var direction = 1
+
+    func init(fromVal, toVal, dur)
+        self.from     = fromVal ?? 0
+        self.to       = toVal   ?? 1
+        self.duration = dur     ?? 1
+        self.elapsed  = 0
+        self.running  = false
+        self.direction = 1
+    end
+
+    func start()
+        self.elapsed   = 0
+        self.running   = true
+        self.direction = 1
+        return self
+    end
+
+    func stop()
+        self.running = false
+        return self
+    end
+
+    func setEasing(fn)
+        self.easingFn = fn
+        return self
+    end
+
+    func setOnUpdate(fn)
+        self.onUpdate = fn
+        return self
+    end
+
+    func setOnDone(fn)
+        self.onDone = fn
+        return self
+    end
+
+    func setLoop(loop)
+        self.looping = loop
+        return self
+    end
+
+    func setPingPong(pp)
+        self.pingpong = pp
+        return self
+    end
+
+    func value()
+        IF self.duration == 0 THEN return self.to END
+        var t = self.elapsed / self.duration
+        IF t > 1 THEN t = 1 END
+        IF t < 0 THEN t = 0 END
+        IF self.easingFn != nil THEN
+            t = self.easingFn(t)
+        END
+        return self.from + (self.to - self.from) * t
+    end
+
+    func progress()
+        IF self.duration == 0 THEN return 1 END
+        var t = self.elapsed / self.duration
+        IF t > 1 THEN return 1 END
+        IF t < 0 THEN return 0 END
+        return t
+    end
+
+    func update(dt)
+        IF not self.running THEN return self end
+
+        self.elapsed = self.elapsed + dt * self.direction
+
+        var done = false
+        IF self.direction > 0 THEN
+            IF self.elapsed >= self.duration THEN
+                self.elapsed = self.duration
+                done = true
+            END
+        ELSE
+            IF self.elapsed <= 0 THEN
+                self.elapsed = 0
+                done = true
+            END
+        END
+
+        var v = self.value()
+        IF self.onUpdate != nil THEN self.onUpdate(v) END
+
+        IF done THEN
+            IF self.pingpong THEN
+                self.direction = -self.direction
+            ELSEIF self.looping THEN
+                self.elapsed = 0
+            ELSE
+                self.running = false
+                IF self.onDone != nil THEN self.onDone() END
+            END
+        END
+
+        return self
+    end
+
+    func isDone()
+        return not self.running
+    end
+
+    func reverse()
+        self.direction = -self.direction
+        return self
+    end
+
+    func toString()
+        return f"Tween({self.from}->{self.to} t={self.elapsed}/{self.duration})"
+    end
+end
+
+-- ============================================================
+-- SCHEDULER -- manage delayed and recurring calls
+-- ============================================================
+
+Class Scheduler
+    var tasks   = nil
+    var elapsed = 0
+
+    func init()
+        self.tasks   = ArrayList()
+        self.elapsed = 0
+    end
+
+    func after(delay, fn)
+        var task = {
+            delay    = delay,
+            fn       = fn,
+            repeat   = false,
+            interval = 0,
+            elapsed  = 0,
+            done     = false
+        }
+        self.tasks.push(task)
+        return task
+    end
+
+    func every(interval, fn)
+        var task = {
+            delay    = 0,
+            fn       = fn,
+            repeat   = true,
+            interval = interval,
+            elapsed  = 0,
+            done     = false
+        }
+        self.tasks.push(task)
+        return task
+    end
+
+    func cancel(task)
+        task.done = true
+    end
+
+    func clear()
+        self.tasks.clear()
+    end
+
+    func update(dt)
+        self.elapsed = self.elapsed + dt
+        var alive = ArrayList()
+
+        FOR i = 1, self.tasks.size DO
+            var task = self.tasks.get(i)
+            IF not task.done THEN
+                task.elapsed = task.elapsed + dt
+                IF task.elapsed >= task.delay + task.interval THEN
+                    task.fn()
+                    IF task.repeat THEN
+                        task.elapsed = 0
+                    ELSE
+                        task.done = true
+                    END
+                END
+                IF not task.done THEN alive.push(task) END
+            END
+        END
+
+        self.tasks = alive
+    end
+
+    func pendingCount()
+        return self.tasks.size
+    end
+end

@@ -1,0 +1,10 @@
+platform:  linux-x86_64
+luajit:    LuaJIT 2.1.1774638290
+snapshot:  1774638290
+compiler:  cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+target:    x86_64-linux-gnu
+built on:  Linux x86_64
+built at:  2026-10-05T02:06:15Z
+make args: BUILDMODE=static 
+self-test: Linux x64
+objects:   70

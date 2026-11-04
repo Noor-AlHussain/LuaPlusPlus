@@ -1,0 +1,14 @@
+-- expect: LPP1005 line=8
+-- expect: LPP1005 line=10
+-- expect: LPP1005 line=12
+-- expect: LPP1005 line=14
+var x = 2
+match x
+  case 1
+    var = 1
+  case 2
+    var = 2
+  default
+    var = 3
+end
+var = 4

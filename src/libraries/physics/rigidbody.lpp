@@ -1,0 +1,449 @@
+-- Lua++ Physics RigidBody Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 06 -- physics/rigidbody.lpp
+--
+-- Full 2D physics engine for games:
+-- RigidBody, forces, torque, mass, inertia
+
+-- ============================================================
+-- PHYSICS MATERIAL -- surface properties
+-- ============================================================
+
+Class PhysicsMaterial
+    var friction    = 0.3
+    var restitution = 0.2    -- bounciness 0-1
+    var density     = 1.0
+
+    func init(f, r, d)
+        self.friction    = f ?? 0.3
+        self.restitution = r ?? 0.2
+        self.density     = d ?? 1.0
+    end
+
+    func toString()
+        return f"PhysMat(f={self.friction} r={self.restitution} d={self.density})"
+    end
+
+    static func rubber()
+        var m = PhysicsMaterial()
+        m.init(0.8, 0.7, 1.1)
+        return m
+    end
+
+    static func ice()
+        var m = PhysicsMaterial()
+        m.init(0.05, 0.1, 0.9)
+        return m
+    end
+
+    static func metal()
+        var m = PhysicsMaterial()
+        m.init(0.4, 0.3, 7.8)
+        return m
+    end
+
+    static func wood()
+        var m = PhysicsMaterial()
+        m.init(0.5, 0.2, 0.6)
+        return m
+    end
+
+    static func stone()
+        var m = PhysicsMaterial()
+        m.init(0.6, 0.1, 2.5)
+        return m
+    end
+
+    static func bouncy()
+        var m = PhysicsMaterial()
+        m.init(0.3, 0.95, 1.0)
+        return m
+    end
+end
+
+-- ============================================================
+-- RIGIDBODY -- core physics body
+-- ============================================================
+
+Class RigidBody
+    -- position and rotation
+    var x        = 0
+    var y        = 0
+    var angle    = 0         -- radians
+
+    -- linear motion
+    var vx       = 0
+    var vy       = 0
+
+    -- angular motion
+    var angularVel  = 0
+    var angularDamp = 0.98
+
+    -- mass properties
+    var mass        = 1.0
+    var invMass     = 1.0    -- 1/mass (0 = infinite mass = static)
+    var inertia     = 1.0
+    var invInertia  = 1.0
+
+    -- forces accumulated this frame
+    var forceX   = 0
+    var forceY   = 0
+    var torque   = 0
+
+    -- damping
+    var linearDamp  = 0.99
+    var gravityScale = 1.0
+
+    -- flags
+    var isStatic    = false
+    var isTrigger   = false
+    var isSleeping  = false
+    var isActive    = true
+
+    -- material
+    var material    = nil
+
+    -- sleep threshold
+    var sleepThreshold = 0.01
+
+    func init(mx, my, mass)
+        self.x    = mx ?? 0
+        self.y    = my ?? 0
+        self.mass = mass ?? 1.0
+        self.setMass(self.mass)
+        self.material = PhysicsMaterial()
+        self.material.init(0.3, 0.2, 1.0)
+    end
+
+    func setMass(m)
+        IF m <= 0 THEN
+            self.mass      = 0
+            self.invMass   = 0
+            self.isStatic  = true
+        ELSE
+            self.mass      = m
+            self.invMass   = 1.0 / m
+            self.isStatic  = false
+        END
+        self.inertia    = m * 10
+        self.invInertia = IF self.inertia > 0 THEN 1.0 / self.inertia ELSE 0 END
+    end
+
+    func setStatic()
+        self.isStatic   = true
+        self.invMass    = 0
+        self.invInertia = 0
+        self.vx = 0  self.vy = 0
+        self.angularVel = 0
+    end
+
+    -- Apply force at center of mass
+    func applyForce(fx, fy)
+        IF self.isStatic or not self.isActive THEN return END
+        self.forceX = self.forceX + fx
+        self.forceY = self.forceY + fy
+        self.isSleeping = false
+    end
+
+    -- Apply force at a world point (creates torque)
+    func applyForceAt(fx, fy, px, py)
+        IF self.isStatic or not self.isActive THEN return END
+        self.forceX = self.forceX + fx
+        self.forceY = self.forceY + fy
+        -- torque = cross(r, f)
+        var rx = px - self.x
+        var ry = py - self.y
+        self.torque = self.torque + (rx * fy - ry * fx)
+        self.isSleeping = false
+    end
+
+    -- Apply impulse directly (immediate velocity change)
+    func applyImpulse(ix, iy)
+        IF self.isStatic or not self.isActive THEN return END
+        self.vx = self.vx + ix * self.invMass
+        self.vy = self.vy + iy * self.invMass
+        self.isSleeping = false
+    end
+
+    func applyImpulseAt(ix, iy, px, py)
+        IF self.isStatic or not self.isActive THEN return END
+        self.vx = self.vx + ix * self.invMass
+        self.vy = self.vy + iy * self.invMass
+        var rx = px - self.x
+        var ry = py - self.y
+        self.angularVel = self.angularVel + (rx * iy - ry * ix) * self.invInertia
+        self.isSleeping = false
+    end
+
+    func applyTorque(t)
+        IF self.isStatic or not self.isActive THEN return END
+        self.torque = self.torque + t
+        self.isSleeping = false
+    end
+
+    -- Integrate physics one step
+    func integrate(dt, gravX, gravY)
+        IF self.isStatic or not self.isActive or self.isSleeping THEN return END
+
+        -- apply gravity
+        var gx = (gravX ?? 0) * self.gravityScale
+        var gy = (gravY ?? 980) * self.gravityScale
+
+        -- linear acceleration: a = F/m + g
+        var ax = self.forceX * self.invMass + gx
+        var ay = self.forceY * self.invMass + gy
+
+        -- integrate velocity
+        self.vx = self.vx + ax * dt
+        self.vy = self.vy + ay * dt
+
+        -- apply linear damping
+        self.vx = self.vx * self.linearDamp
+        self.vy = self.vy * self.linearDamp
+
+        -- integrate position
+        self.x = self.x + self.vx * dt
+        self.y = self.y + self.vy * dt
+
+        -- angular integration
+        var angAccel = self.torque * self.invInertia
+        self.angularVel = self.angularVel + angAccel * dt
+        self.angularVel = self.angularVel * self.angularDamp
+        self.angle      = self.angle + self.angularVel * dt
+
+        -- reset accumulated forces
+        self.forceX = 0
+        self.forceY = 0
+        self.torque = 0
+
+        -- check sleep
+        var speed = self.vx * self.vx + self.vy * self.vy
+        IF speed < self.sleepThreshold * self.sleepThreshold THEN
+            IF abs(self.angularVel) < self.sleepThreshold THEN
+                self.isSleeping = true
+            END
+        END
+    end
+
+    -- velocity at a world point (includes rotation)
+    func velocityAt(px, py)
+        var rx = px - self.x
+        var ry = py - self.y
+        var v  = Vec2()
+        v.x = self.vx - self.angularVel * ry
+        v.y = self.vy + self.angularVel * rx
+        return v
+    end
+
+    func speed()
+        return sqrt(self.vx * self.vx + self.vy * self.vy)
+    end
+
+    func kineticEnergy()
+        return 0.5 * self.mass * (self.vx*self.vx + self.vy*self.vy) +
+               0.5 * self.inertia * self.angularVel * self.angularVel
+    end
+
+    func momentum()
+        var v = Vec2()
+        v.x = self.mass * self.vx
+        v.y = self.mass * self.vy
+        return v
+    end
+
+    func setPosition(nx, ny)
+        self.x = nx  self.y = ny
+        return self
+    end
+
+    func setVelocity(nvx, nvy)
+        self.vx = nvx  self.vy = nvy
+        self.isSleeping = false
+        return self
+    end
+
+    func setAngle(a)
+        self.angle = a
+        return self
+    end
+
+    func setAngularVelocity(av)
+        self.angularVel = av
+        self.isSleeping = false
+        return self
+    end
+
+    func setGravityScale(s)
+        self.gravityScale = s
+        return self
+    end
+
+    func setMaterial(mat)
+        self.material = mat
+        return self
+    end
+
+    func setLinearDamping(d)
+        self.linearDamp = MathUtils.clamp(d, 0, 1)
+        return self
+    end
+
+    func setAngularDamping(d)
+        self.angularDamp = MathUtils.clamp(d, 0, 1)
+        return self
+    end
+
+    func wake()
+        self.isSleeping = false
+        return self
+    end
+
+    func sleep()
+        self.isSleeping = true
+        self.vx = 0  self.vy = 0
+        self.angularVel = 0
+        return self
+    end
+
+    func toString()
+        return f"RigidBody({self.x},{self.y}) v=({self.vx},{self.vy})"
+    end
+end
+
+-- ============================================================
+-- SHAPE BASE -- collision shapes
+-- ============================================================
+
+Class Shape
+    var type   = "unknown"
+    var offsetX = 0
+    var offsetY = 0
+    var angle   = 0
+    var body    = nil     -- parent RigidBody
+
+    func getWorldX()
+        IF self.body == nil THEN return self.offsetX END
+        return self.body.x + self.offsetX
+    end
+
+    func getWorldY()
+        IF self.body == nil THEN return self.offsetY END
+        return self.body.y + self.offsetY
+    end
+
+    func area()     return 0 end
+    func perimeter() return 0 end
+    func computeAABB() return Rect() end
+end
+
+-- ============================================================
+-- CIRCLE SHAPE
+-- ============================================================
+
+Class CircleShape extends Shape
+    var radius = 1.0
+
+    func init(r)
+        self.type   = "circle"
+        self.radius = r ?? 1.0
+    end
+
+    func area()      return PI * self.radius * self.radius end
+    func perimeter() return 2 * PI * self.radius end
+
+    func computeAABB()
+        var aabb = Rect()
+        var wx   = self.getWorldX()
+        var wy   = self.getWorldY()
+        aabb.x      = wx - self.radius
+        aabb.y      = wy - self.radius
+        aabb.width  = self.radius * 2
+        aabb.height = self.radius * 2
+        return aabb
+    end
+
+    func computeInertia(mass)
+        return 0.5 * mass * self.radius * self.radius
+    end
+
+    func toString()
+        return f"Circle(r={self.radius} at {self.getWorldX()},{self.getWorldY()})"
+    end
+end
+
+-- ============================================================
+-- BOX SHAPE (AABB)
+-- ============================================================
+
+Class BoxShape extends Shape
+    var width  = 1.0
+    var height = 1.0
+
+    func init(w, h)
+        self.type   = "box"
+        self.width  = w ?? 1.0
+        self.height = h ?? self.width
+    end
+
+    func area()      return self.width * self.height end
+    func perimeter() return 2 * (self.width + self.height) end
+
+    func computeAABB()
+        var aabb = Rect()
+        var wx   = self.getWorldX()
+        var wy   = self.getWorldY()
+        aabb.x      = wx - self.width  / 2
+        aabb.y      = wy - self.height / 2
+        aabb.width  = self.width
+        aabb.height = self.height
+        return aabb
+    end
+
+    func computeInertia(mass)
+        return mass * (self.width * self.width + self.height * self.height) / 12
+    end
+
+    func halfWidth()  return self.width  / 2 end
+    func halfHeight() return self.height / 2 end
+
+    func toString()
+        return f"Box({self.width}x{self.height} at {self.getWorldX()},{self.getWorldY()})"
+    end
+end
+
+-- ============================================================
+-- CAPSULE SHAPE
+-- ============================================================
+
+Class CapsuleShape extends Shape
+    var radius = 0.5
+    var height = 2.0      -- total height including caps
+
+    func init(r, h)
+        self.type   = "capsule"
+        self.radius = r ?? 0.5
+        self.height = h ?? 2.0
+    end
+
+    func cylinderHeight()  return self.height - self.radius * 2 end
+    func area()
+        return PI * self.radius * self.radius +
+               self.cylinderHeight() * self.radius * 2
+    end
+
+    func computeAABB()
+        var aabb = Rect()
+        var wx   = self.getWorldX()
+        var wy   = self.getWorldY()
+        aabb.x      = wx - self.radius
+        aabb.y      = wy - self.height / 2
+        aabb.width  = self.radius * 2
+        aabb.height = self.height
+        return aabb
+    end
+
+    func toString()
+        return f"Capsule(r={self.radius} h={self.height})"
+    end
+end

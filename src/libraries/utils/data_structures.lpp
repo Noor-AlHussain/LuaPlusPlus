@@ -1,0 +1,1526 @@
+-- utils/data_structures.lpp
+-- Lua++ Data Structures Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 16
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * Closures must only capture globals (not locals from returned functions)
+-- * Static().field crashes → store in var first
+--
+-- Classes:
+--   Stack           -- LIFO stack
+--   Queue           -- FIFO queue (array-backed)
+--   Deque           -- double-ended queue
+--   PriorityQueue   -- min-heap priority queue
+--   LinkedList      -- doubly-linked list
+--   LinkedNode      -- node for LinkedList
+--   Grid2D          -- 2D grid with get/set/neighbors
+--   RingBuffer      -- fixed-size circular buffer
+--   HashMap         -- chained hash map with string keys
+--   OrderedMap      -- insertion-order preserving map
+--   Bag             -- multiset (counts occurrences)
+--   BitSet          -- compact boolean array
+
+-- ============================================================
+-- STACK  (LIFO)
+-- ============================================================
+
+Class Stack
+  var items    = nil
+  var size_val = 0
+
+  func init()
+    self.items    = Array()
+    self.size_val = 0
+  end
+
+  func push(item)
+    push(self.items, item)
+    self.size_val += 1
+  end
+
+  func pop()
+    if self.size_val == 0 then return nil end
+    var top = self.items[self.size_val]
+    var nw  = Array()
+    var n   = self.size_val - 1
+    FOR i = 1, n DO
+      push(nw, self.items[i])
+    END
+    self.items    = nw
+    self.size_val -= 1
+    return top
+  end
+
+  func peek()
+    if self.size_val == 0 then return nil end
+    return self.items[self.size_val]
+  end
+
+  func isEmpty()
+    return self.size_val == 0
+  end
+
+  func size()
+    return self.size_val
+  end
+
+  func clear()
+    self.items    = Array()
+    self.size_val = 0
+  end
+
+  func contains(item)
+    FOR i = 1, self.size_val DO
+      if self.items[i] == item then return true end
+    END
+    return false
+  end
+
+  func toArray()
+    var arr = Array()
+    FOR i = 1, self.size_val DO
+      push(arr, self.items[i])
+    END
+    return arr
+  end
+
+  func dump()
+    PRINT f"Stack: {self.size_val} items"
+  end
+end
+
+-- ============================================================
+-- QUEUE  (FIFO, array-backed with head pointer)
+-- ============================================================
+
+Class Queue
+  var items    = nil
+  var head     = 1
+  var size_val = 0
+
+  func init()
+    self.items    = Array()
+    self.head     = 1
+    self.size_val = 0
+  end
+
+  func enqueue(item)
+    push(self.items, item)
+    self.size_val += 1
+  end
+
+  func dequeue()
+    if self.size_val == 0 then return nil end
+    var item = self.items[self.head]
+    self.head    += 1
+    self.size_val -= 1
+    -- Compact when head gets too far ahead
+    if self.head > 32 and self.size_val > 0 then
+      var nw = Array()
+      var total = self.head + self.size_val - 1
+      FOR i = self.head, total DO
+        push(nw, self.items[i])
+      END
+      self.items = nw
+      self.head  = 1
+    end
+    return item
+  end
+
+  func peek()
+    if self.size_val == 0 then return nil end
+    return self.items[self.head]
+  end
+
+  func isEmpty()
+    return self.size_val == 0
+  end
+
+  func size()
+    return self.size_val
+  end
+
+  func clear()
+    self.items    = Array()
+    self.head     = 1
+    self.size_val = 0
+  end
+
+  func contains(item)
+    var total = self.head + self.size_val - 1
+    FOR i = self.head, total DO
+      if self.items[i] == item then return true end
+    END
+    return false
+  end
+
+  func toArray()
+    var arr   = Array()
+    var total = self.head + self.size_val - 1
+    FOR i = self.head, total DO
+      push(arr, self.items[i])
+    END
+    return arr
+  end
+
+  func dump()
+    PRINT f"Queue: {self.size_val} items"
+  end
+end
+
+-- ============================================================
+-- DEQUE  (double-ended queue)
+-- ============================================================
+
+Class Deque
+  var items    = nil
+  var size_val = 0
+
+  func init()
+    self.items    = Array()
+    self.size_val = 0
+  end
+
+  func pushFront(item)
+    var nw = Array()
+    push(nw, item)
+    FOR i = 1, self.size_val DO
+      push(nw, self.items[i])
+    END
+    self.items    = nw
+    self.size_val += 1
+  end
+
+  func pushBack(item)
+    push(self.items, item)
+    self.size_val += 1
+  end
+
+  func popFront()
+    if self.size_val == 0 then return nil end
+    var item = self.items[1]
+    var nw   = Array()
+    FOR i = 2, self.size_val DO
+      push(nw, self.items[i])
+    END
+    self.items    = nw
+    self.size_val -= 1
+    return item
+  end
+
+  func popBack()
+    if self.size_val == 0 then return nil end
+    var item = self.items[self.size_val]
+    var nw   = Array()
+    FOR i = 1, self.size_val - 1 DO
+      push(nw, self.items[i])
+    END
+    self.items    = nw
+    self.size_val -= 1
+    return item
+  end
+
+  func peekFront()
+    if self.size_val == 0 then return nil end
+    return self.items[1]
+  end
+
+  func peekBack()
+    if self.size_val == 0 then return nil end
+    return self.items[self.size_val]
+  end
+
+  func isEmpty()
+    return self.size_val == 0
+  end
+
+  func size()
+    return self.size_val
+  end
+
+  func get(idx)
+    if idx < 1 or idx > self.size_val then return nil end
+    return self.items[idx]
+  end
+
+  func clear()
+    self.items    = Array()
+    self.size_val = 0
+  end
+
+  func toArray()
+    var arr = Array()
+    FOR i = 1, self.size_val DO
+      push(arr, self.items[i])
+    END
+    return arr
+  end
+
+  func dump()
+    PRINT f"Deque: {self.size_val} items"
+  end
+end
+
+-- ============================================================
+-- PRIORITY QUEUE  (min-heap by priority number)
+-- Lower priority value = higher priority (dequeues first)
+-- ============================================================
+
+Class PriorityQueue
+  var heap     = nil
+  var size_val = 0
+
+  func init()
+    self.heap     = Array()
+    self.size_val = 0
+  end
+
+  func _swap(i, j)
+    var tmp         = self.heap[i]
+    self.heap[i]    = self.heap[j]
+    self.heap[j]    = tmp
+  end
+
+  func _parent(i)
+    return floor((i - 1) / 2) + 1
+  end
+
+  func _left(i)
+    return 2 * i
+  end
+
+  func _right(i)
+    return 2 * i + 1
+  end
+
+  func _siftUp(i)
+    WHILE i > 1 DO
+      var p = floor((i - 1) / 2) + 1
+      if self.heap[p].priority > self.heap[i].priority then
+        self:_swap(i, p)
+        i = p
+      else
+        break
+      end
+    END
+  end
+
+  func _siftDown(i)
+    WHILE true DO
+      var smallest = i
+      var left     = 2 * i
+      var right    = 2 * i + 1
+      if left <= self.size_val and self.heap[left].priority < self.heap[smallest].priority then
+        smallest = left
+      end
+      if right <= self.size_val and self.heap[right].priority < self.heap[smallest].priority then
+        smallest = right
+      end
+      if smallest == i then break end
+      self:_swap(i, smallest)
+      i = smallest
+    END
+  end
+
+  func enqueue(item, priority)
+    self.size_val += 1
+    push(self.heap, {item=item, priority=priority ?? 0})
+    self:_siftUp(self.size_val)
+  end
+
+  func dequeue()
+    if self.size_val == 0 then return nil end
+    var top = self.heap[1]
+    self.heap[1] = self.heap[self.size_val]
+    var nw = Array()
+    FOR i = 1, self.size_val - 1 DO
+      push(nw, self.heap[i])
+    END
+    self.heap     = nw
+    self.size_val -= 1
+    if self.size_val > 1 then self:_siftDown(1) end
+    return top.item
+  end
+
+  func peek()
+    if self.size_val == 0 then return nil end
+    return self.heap[1].item
+  end
+
+  func peekPriority()
+    if self.size_val == 0 then return nil end
+    return self.heap[1].priority
+  end
+
+  func isEmpty()
+    return self.size_val == 0
+  end
+
+  func size()
+    return self.size_val
+  end
+
+  func contains(item)
+    FOR i = 1, self.size_val DO
+      if self.heap[i].item == item then return true end
+    END
+    return false
+  end
+
+  func clear()
+    self.heap     = Array()
+    self.size_val = 0
+  end
+
+  func dump()
+    PRINT f"PriorityQueue: {self.size_val} items"
+    if self.size_val > 0 then
+      PRINT f"  min priority={self.heap[1].priority}"
+    end
+  end
+end
+
+-- ============================================================
+-- LINKED LIST (doubly-linked)
+-- ============================================================
+
+Class LinkedNode
+  var value = nil
+  var next  = nil
+  var prev  = nil
+  var id    = 0
+
+  func init(val, nid)
+    self.value = val
+    self.next  = nil
+    self.prev  = nil
+    self.id    = nid ?? 0
+  end
+end
+
+Class LinkedList
+  var head     = nil
+  var tail     = nil
+  var size_val = 0
+  var next_id  = 1
+
+  func init()
+    self.head     = nil
+    self.tail     = nil
+    self.size_val = 0
+    self.next_id  = 1
+  end
+
+  func pushFront(value)
+    var node = LinkedNode()
+    node:init(value, self.next_id)
+    self.next_id += 1
+    node.next    = self.head
+    if self.head ~= nil then self.head.prev = node end
+    self.head     = node
+    if self.tail == nil then self.tail = node end
+    self.size_val += 1
+    return node
+  end
+
+  func pushBack(value)
+    var node = LinkedNode()
+    node:init(value, self.next_id)
+    self.next_id += 1
+    node.prev    = self.tail
+    if self.tail ~= nil then self.tail.next = node end
+    self.tail     = node
+    if self.head == nil then self.head = node end
+    self.size_val += 1
+    return node
+  end
+
+  func popFront()
+    if self.head == nil then return nil end
+    var val      = self.head.value
+    self.head    = self.head.next
+    if self.head ~= nil then self.head.prev = nil end
+    if self.head == nil then self.tail = nil end
+    self.size_val -= 1
+    return val
+  end
+
+  func popBack()
+    if self.tail == nil then return nil end
+    var val      = self.tail.value
+    self.tail    = self.tail.prev
+    if self.tail ~= nil then self.tail.next = nil end
+    if self.tail == nil then self.head = nil end
+    self.size_val -= 1
+    return val
+  end
+
+  func peekFront()
+    if self.head == nil then return nil end
+    return self.head.value
+  end
+
+  func peekBack()
+    if self.tail == nil then return nil end
+    return self.tail.value
+  end
+
+  func removeNode(node)
+    if node == nil then return end
+    if node.prev ~= nil then node.prev.next = node.next end
+    if node.next ~= nil then node.next.prev = node.prev end
+    if self.head == node then self.head = node.next end
+    if self.tail == node then self.tail = node.prev end
+    self.size_val -= 1
+  end
+
+  func isEmpty()
+    return self.size_val == 0
+  end
+
+  func size()
+    return self.size_val
+  end
+
+  func forEach(fn)
+    var cur = self.head
+    WHILE cur ~= nil DO
+      fn(cur.value)
+      cur = cur.next
+    END
+  end
+
+  func find(value)
+    var cur = self.head
+    WHILE cur ~= nil DO
+      if cur.value == value then return cur end
+      cur = cur.next
+    END
+    return nil
+  end
+
+  func toArray()
+    var arr = Array()
+    var cur = self.head
+    WHILE cur ~= nil DO
+      push(arr, cur.value)
+      cur = cur.next
+    END
+    return arr
+  end
+
+  func clear()
+    self.head     = nil
+    self.tail     = nil
+    self.size_val = 0
+  end
+
+  func reverse()
+    var cur = self.head
+    WHILE cur ~= nil DO
+      var tmp  = cur.next
+      cur.next = cur.prev
+      cur.prev = tmp
+      cur      = tmp
+    END
+    var tmp   = self.head
+    self.head = self.tail
+    self.tail = tmp
+  end
+
+  func dump()
+    PRINT f"LinkedList: {self.size_val} nodes"
+  end
+end
+
+-- ============================================================
+-- GRID 2D
+-- 2D array with coordinate-based access
+-- Keys: row * max_cols + col + 1 (always >= 1)
+-- ============================================================
+
+Class Grid2D
+  var cells   = nil
+  var rows    = 0
+  var cols    = 0
+  var default = nil
+
+  func init(rows_val, cols_val, default_val)
+    self.rows    = rows_val    ?? 10
+    self.cols    = cols_val    ?? 10
+    self.default = default_val
+    self.cells   = {}
+  end
+
+  func _key(row, col)
+    return row * (self.cols + 1) + col
+  end
+
+  func inBounds(row, col)
+    return row >= 1 and row <= self.rows
+       and col >= 1 and col <= self.cols
+  end
+
+  func get(row, col)
+    if self:inBounds(row, col) == false then return self.default end
+    var k = row * (self.cols + 1) + col
+    var v = self.cells[k]
+    if v == nil then return self.default end
+    return v
+  end
+
+  func set(row, col, value)
+    if self:inBounds(row, col) == false then return false end
+    var k       = row * (self.cols + 1) + col
+    self.cells[k] = value
+    return true
+  end
+
+  func fill(value)
+    FOR r = 1, self.rows DO
+      FOR c = 1, self.cols DO
+        var k       = r * (self.cols + 1) + c
+        self.cells[k] = value
+      END
+    END
+  end
+
+  func clear()
+    self.cells = {}
+  end
+
+  func getRow(row)
+    var arr = Array()
+    FOR c = 1, self.cols DO
+      push(arr, self:get(row, c))
+    END
+    return arr
+  end
+
+  func getCol(col)
+    var arr = Array()
+    FOR r = 1, self.rows DO
+      push(arr, self:get(r, col))
+    END
+    return arr
+  end
+
+  func forEach(fn)
+    FOR r = 1, self.rows DO
+      FOR c = 1, self.cols DO
+        fn(r, c, self:get(r, c))
+      END
+    END
+  end
+
+  func getNeighbors4(row, col)
+    var nb = Array()
+    if row > 1          then push(nb, {r=row-1, c=col,   v=self:get(row-1, col)})   end
+    if row < self.rows  then push(nb, {r=row+1, c=col,   v=self:get(row+1, col)})   end
+    if col > 1          then push(nb, {r=row,   c=col-1, v=self:get(row, col-1)})   end
+    if col < self.cols  then push(nb, {r=row,   c=col+1, v=self:get(row, col+1)})   end
+    return nb
+  end
+
+  func getNeighbors8(row, col)
+    var nb = Array()
+    FOR dr = -1, 1 DO
+      FOR dc = -1, 1 DO
+        if dr ~= 0 or dc ~= 0 then
+          var nr = row + dr
+          var nc = col + dc
+          if nr >= 1 and nr <= self.rows and nc >= 1 and nc <= self.cols then
+            push(nb, {r=nr, c=nc, v=self:get(nr, nc)})
+          end
+        end
+      END
+    END
+    return nb
+  end
+
+  func countMatching(value)
+    var count = 0
+    FOR r = 1, self.rows DO
+      FOR c = 1, self.cols DO
+        if self:get(r, c) == value then count += 1 end
+      END
+    END
+    return count
+  end
+
+  func findFirst(value)
+    FOR r = 1, self.rows DO
+      FOR c = 1, self.cols DO
+        if self:get(r, c) == value then
+          return {r=r, c=c}
+        end
+      END
+    END
+    return nil
+  end
+
+  func floodFill(start_r, start_c, new_val)
+    var old_val  = self:get(start_r, start_c)
+    if old_val == new_val then return end
+    var frontier = Queue()
+    frontier:init()
+    frontier:enqueue({r=start_r, c=start_c})
+    self:set(start_r, start_c, new_val)
+    WHILE frontier:isEmpty() == false DO
+      var pos = frontier:dequeue()
+      var nb  = self:getNeighbors4(pos.r, pos.c)
+      var n   = len(nb)
+      FOR i = 1, n DO
+        if nb[i].v == old_val then
+          self:set(nb[i].r, nb[i].c, new_val)
+          frontier:enqueue({r=nb[i].r, c=nb[i].c})
+        end
+      END
+    END
+  end
+
+  func dump()
+    PRINT f"Grid2D: {self.rows}x{self.cols}"
+  end
+end
+
+-- ============================================================
+-- RING BUFFER (fixed-size circular buffer)
+-- ============================================================
+
+Class RingBuffer
+  var items    = nil
+  var capacity = 0
+  var head     = 1
+  var tail_val = 1
+  var size_val = 0
+
+  func init(cap)
+    self.capacity = cap ?? 16
+    self.head     = 1
+    self.tail_val = 1
+    self.size_val = 0
+    -- Pre-fill with nils (use positive keys starting from 1)
+    self.items = {}
+    FOR i = 1, self.capacity DO
+      self.items[i] = nil
+    END
+  end
+
+  func write(value)
+    self.items[self.tail_val] = value
+    self.tail_val = self.tail_val + 1
+    if self.tail_val > self.capacity then self.tail_val = 1 end
+    if self.size_val < self.capacity then
+      self.size_val += 1
+    else
+      -- Overwrite: advance head
+      self.head = self.head + 1
+      if self.head > self.capacity then self.head = 1 end
+    end
+  end
+
+  func read()
+    if self.size_val == 0 then return nil end
+    var val   = self.items[self.head]
+    self.head = self.head + 1
+    if self.head > self.capacity then self.head = 1 end
+    self.size_val -= 1
+    return val
+  end
+
+  func peek()
+    if self.size_val == 0 then return nil end
+    return self.items[self.head]
+  end
+
+  func peekAt(offset)
+    if offset < 1 or offset > self.size_val then return nil end
+    var idx = self.head + offset - 1
+    if idx > self.capacity then idx = idx - self.capacity end
+    return self.items[idx]
+  end
+
+  func isEmpty()
+    return self.size_val == 0
+  end
+
+  func isFull()
+    return self.size_val == self.capacity
+  end
+
+  func size()
+    return self.size_val
+  end
+
+  func getCapacity()
+    return self.capacity
+  end
+
+  func clear()
+    FOR i = 1, self.capacity DO
+      self.items[i] = nil
+    END
+    self.head     = 1
+    self.tail_val = 1
+    self.size_val = 0
+  end
+
+  func toArray()
+    var arr = Array()
+    var cur = self.head
+    FOR i = 1, self.size_val DO
+      push(arr, self.items[cur])
+      cur += 1
+      if cur > self.capacity then cur = 1 end
+    END
+    return arr
+  end
+
+  func dump()
+    PRINT f"RingBuffer: {self.size_val}/{self.capacity}"
+  end
+end
+
+-- ============================================================
+-- ORDERED MAP  (insertion-order preserving key-value store)
+-- ============================================================
+
+Class OrderedMap
+  var keys   = nil
+  var values = nil
+  var size_v = 0
+
+  func init()
+    self.keys   = Array()
+    self.values = {}
+    self.size_v = 0
+  end
+
+  func set(key, value)
+    if self.values[key] == nil then
+      push(self.keys, key)
+      self.size_v += 1
+    end
+    self.values[key] = value
+  end
+
+  func get(key)
+    return self.values[key]
+  end
+
+  func has(key)
+    return self.values[key] ~= nil
+  end
+
+  func remove(key)
+    if self.values[key] == nil then return false end
+    self.values[key] = nil
+    var nk = Array()
+    var n  = len(self.keys)
+    FOR i = 1, n DO
+      if self.keys[i] ~= key then push(nk, self.keys[i]) end
+    END
+    self.keys   = nk
+    self.size_v -= 1
+    return true
+  end
+
+  func getKeys()
+    return self.keys
+  end
+
+  func forEach(fn)
+    var n = len(self.keys)
+    FOR i = 1, n DO
+      var k = self.keys[i]
+      fn(k, self.values[k])
+    END
+  end
+
+  func size()
+    return self.size_v
+  end
+
+  func clear()
+    self.keys   = Array()
+    self.values = {}
+    self.size_v = 0
+  end
+
+  func dump()
+    PRINT f"OrderedMap: {self.size_v} entries"
+  end
+end
+
+-- ============================================================
+-- BAG  (multiset — tracks occurrence counts)
+-- ============================================================
+
+Class Bag
+  var counts   = nil
+  var total    = 0
+
+  func init()
+    self.counts = {}
+    self.total  = 0
+  end
+
+  func add(item, count)
+    var n = count ?? 1
+    var cur = self.counts[item] ?? 0
+    self.counts[item] = cur + n
+    self.total += n
+  end
+
+  func remove(item, count)
+    if self.counts[item] == nil then return false end
+    var n = count ?? 1
+    var cur = self.counts[item] - n
+    self.counts[item] = cur
+    self.total -= n
+    if cur <= 0 then
+      self.counts[item] = nil
+    end
+    return true
+  end
+
+  func count(item)
+    return self.counts[item] ?? 0
+  end
+
+  func has(item)
+    return self.counts[item] ~= nil and self.counts[item] > 0
+  end
+
+  func totalCount()
+    return self.total
+  end
+
+  func uniqueCount()
+    var n = 0
+    FOR k, v IN self.counts DO
+      n += 1
+    END
+    return n
+  end
+
+  func most_common()
+    var best_k = nil
+    var best_v = 0
+    FOR k, v IN self.counts DO
+      if v > best_v then
+        best_k = k
+        best_v = v
+      end
+    END
+    return best_k, best_v
+  end
+
+  func clear()
+    self.counts = {}
+    self.total  = 0
+  end
+
+  func dump()
+    PRINT f"Bag: {self.total} items, {self:uniqueCount()} unique"
+  end
+end
+
+-- ============================================================
+-- BITSET  (compact boolean array, 1-based)
+-- ============================================================
+
+Class BitSet
+  var bits   = nil
+  var size_v = 0
+
+  func init(size_val)
+    self.size_v = size_val ?? 64
+    self.bits   = {}
+    FOR i = 1, self.size_v DO
+      self.bits[i] = false
+    END
+  end
+
+  func set(idx)
+    if idx < 1 or idx > self.size_v then return end
+    self.bits[idx] = true
+  end
+
+  func unset(idx)
+    if idx < 1 or idx > self.size_v then return end
+    self.bits[idx] = false
+  end
+
+  func toggle(idx)
+    if idx < 1 or idx > self.size_v then return end
+    self.bits[idx] = self.bits[idx] == false
+  end
+
+  func isSet(idx)
+    if idx < 1 or idx > self.size_v then return false end
+    return self.bits[idx] == true
+  end
+
+  func countSet()
+    var n = 0
+    FOR i = 1, self.size_v DO
+      if self.bits[i] then n += 1 end
+    END
+    return n
+  end
+
+  func countUnset()
+    return self.size_v - self:countSet()
+  end
+
+  func setAll()
+    FOR i = 1, self.size_v DO
+      self.bits[i] = true
+    END
+  end
+
+  func clearAll()
+    FOR i = 1, self.size_v DO
+      self.bits[i] = false
+    END
+  end
+
+  func andWith(other)
+    var result = BitSet()
+    result:init(self.size_v)
+    FOR i = 1, self.size_v DO
+      if i <= other.size_v then
+        result.bits[i] = self.bits[i] and other.bits[i]
+      else
+        result.bits[i] = false
+      end
+    END
+    return result
+  end
+
+  func orWith(other)
+    var result = BitSet()
+    result:init(self.size_v)
+    FOR i = 1, self.size_v DO
+      if i <= other.size_v then
+        result.bits[i] = self.bits[i] or other.bits[i]
+      else
+        result.bits[i] = self.bits[i]
+      end
+    END
+    return result
+  end
+
+  func notOf()
+    var result = BitSet()
+    result:init(self.size_v)
+    FOR i = 1, self.size_v DO
+      result.bits[i] = self.bits[i] == false
+    END
+    return result
+  end
+
+  func firstSet()
+    FOR i = 1, self.size_v DO
+      if self.bits[i] then return i end
+    END
+    return -1
+  end
+
+  func toArray()
+    var arr = Array()
+    FOR i = 1, self.size_v DO
+      if self.bits[i] then push(arr, i) end
+    END
+    return arr
+  end
+
+  func size()
+    return self.size_v
+  end
+
+  func dump()
+    PRINT f"BitSet: {self:countSet()}/{self.size_v} set"
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST -- Run: ./lua++ src/libraries/utils/data_structures.lpp
+-- ============================================================
+
+PRINT "=== Data Structures Island Test (Part 16) ==="
+PRINT ""
+
+var passed = 0
+var failed = 0
+
+func check(label, cond)
+  if cond then
+    PRINT f"  [PASS] {label}"
+    passed += 1
+  else
+    PRINT f"  [FAIL] {label}"
+    failed += 1
+  end
+end
+
+-- Test 1: Stack
+PRINT "-- Stack --"
+var stk = Stack()
+stk:init()
+check("stack empty",        stk:isEmpty())
+check("stack size 0",       stk:size() == 0)
+
+stk:push(10)
+stk:push(20)
+stk:push(30)
+check("stack size 3",       stk:size() == 3)
+check("stack peek 30",      stk:peek() == 30)
+check("stack contains 20",  stk:contains(20))
+check("stack no 99",        stk:contains(99) == false)
+
+var v = stk:pop()
+check("stack pop 30",       v == 30)
+check("stack size 2",       stk:size() == 2)
+check("stack peek 20",      stk:peek() == 20)
+
+stk:clear()
+check("stack clear",        stk:isEmpty())
+var nil_pop = stk:pop()
+check("stack pop empty nil",nil_pop == nil)
+
+-- Test 2: Stack LIFO order
+PRINT ""
+PRINT "-- Stack LIFO --"
+var stk2 = Stack()
+stk2:init()
+FOR i = 1, 5 DO
+  stk2:push(i)
+END
+var order = Array()
+WHILE stk2:isEmpty() == false DO
+  push(order, stk2:pop())
+END
+check("LIFO order 5 first", order[1] == 5)
+check("LIFO order 1 last",  order[5] == 1)
+
+-- Test 3: Queue
+PRINT ""
+PRINT "-- Queue --"
+var q = Queue()
+q:init()
+check("queue empty",        q:isEmpty())
+
+q:enqueue("a")
+q:enqueue("b")
+q:enqueue("c")
+check("queue size 3",       q:size() == 3)
+check("queue peek a",       q:peek() == "a")
+
+var qa = q:dequeue()
+check("queue dequeue a",    qa == "a")
+check("queue peek b",       q:peek() == "b")
+check("queue size 2",       q:size() == 2)
+
+q:clear()
+check("queue clear",        q:isEmpty())
+var nil_deq = q:dequeue()
+check("queue dequeue empty",nil_deq == nil)
+
+-- Test 4: Queue FIFO order
+PRINT ""
+PRINT "-- Queue FIFO --"
+var q2 = Queue()
+q2:init()
+FOR i = 1, 5 DO
+  q2:enqueue(i)
+END
+var q_order = Array()
+WHILE q2:isEmpty() == false DO
+  push(q_order, q2:dequeue())
+END
+check("FIFO order 1 first", q_order[1] == 1)
+check("FIFO order 5 last",  q_order[5] == 5)
+
+-- Test 5: Queue compaction (stress)
+PRINT ""
+PRINT "-- Queue Compaction --"
+var qc = Queue()
+qc:init()
+FOR i = 1, 50 DO
+  qc:enqueue(i)
+END
+FOR i = 1, 40 DO
+  qc:dequeue()
+END
+check("queue after compact",    qc:size() == 10)
+check("queue compacted peek",   qc:peek() == 41)
+
+-- Test 6: Deque
+PRINT ""
+PRINT "-- Deque --"
+var dq = Deque()
+dq:init()
+check("deque empty",        dq:isEmpty())
+
+dq:pushBack(1)
+dq:pushBack(2)
+dq:pushBack(3)
+dq:pushFront(0)
+check("deque size 4",       dq:size() == 4)
+check("deque front 0",      dq:peekFront() == 0)
+check("deque back 3",       dq:peekBack() == 3)
+
+var df = dq:popFront()
+check("deque popFront 0",   df == 0)
+var db = dq:popBack()
+check("deque popBack 3",    db == 3)
+check("deque size 2",       dq:size() == 2)
+
+check("deque get(1)",       dq:get(1) == 1)
+check("deque get(2)",       dq:get(2) == 2)
+
+dq:clear()
+check("deque clear",        dq:isEmpty())
+
+-- Test 7: PriorityQueue
+PRINT ""
+PRINT "-- PriorityQueue --"
+var pq = PriorityQueue()
+pq:init()
+check("pq empty",           pq:isEmpty())
+
+pq:enqueue("high", 1)
+pq:enqueue("low", 10)
+pq:enqueue("medium", 5)
+pq:enqueue("urgent", 0)
+check("pq size 4",          pq:size() == 4)
+check("pq peek urgent",     pq:peek() == "urgent")
+check("pq min prio 0",      pq:peekPriority() == 0)
+
+var pq1 = pq:dequeue()
+check("pq dequeue urgent",  pq1 == "urgent")
+var pq2 = pq:dequeue()
+check("pq dequeue high",    pq2 == "high")
+var pq3 = pq:dequeue()
+check("pq dequeue medium",  pq3 == "medium")
+var pq4 = pq:dequeue()
+check("pq dequeue low",     pq4 == "low")
+check("pq empty after all", pq:isEmpty())
+
+-- Test 8: PriorityQueue contains
+PRINT ""
+PRINT "-- PriorityQueue Contains --"
+var pq2_test = PriorityQueue()
+pq2_test:init()
+pq2_test:enqueue("a", 5)
+pq2_test:enqueue("b", 3)
+pq2_test:enqueue("c", 7)
+check("pq contains a",      pq2_test:contains("a"))
+check("pq no x",            pq2_test:contains("x") == false)
+
+-- Test 9: LinkedList
+PRINT ""
+PRINT "-- LinkedList --"
+var ll = LinkedList()
+ll:init()
+check("ll empty",           ll:isEmpty())
+
+ll:pushBack(10)
+ll:pushBack(20)
+ll:pushBack(30)
+ll:pushFront(5)
+check("ll size 4",          ll:size() == 4)
+check("ll front 5",         ll:peekFront() == 5)
+check("ll back 30",         ll:peekBack() == 30)
+
+var llf = ll:popFront()
+check("ll popFront 5",      llf == 5)
+var llb = ll:popBack()
+check("ll popBack 30",      llb == 30)
+check("ll size 2",          ll:size() == 2)
+
+-- Test 10: LinkedList forEach/find
+PRINT ""
+PRINT "-- LinkedList Find --"
+var ll2 = LinkedList()
+ll2:init()
+ll2:pushBack(100)
+ll2:pushBack(200)
+ll2:pushBack(300)
+
+var ll_sum = 0
+ll2:forEach(func(v) ll_sum += v end)
+check("ll forEach sum",     ll_sum == 600)
+
+var found_node = ll2:find(200)
+check("ll find 200",        found_node ~= nil)
+check("ll find val",        found_node.value == 200)
+
+var not_found = ll2:find(999)
+check("ll not find 999",    not_found == nil)
+
+-- Test 11: LinkedList removeNode
+PRINT ""
+PRINT "-- LinkedList Remove --"
+ll2:removeNode(found_node)
+check("ll remove size 2",   ll2:size() == 2)
+check("ll find removed nil",ll2:find(200) == nil)
+
+-- Test 12: LinkedList reverse
+PRINT ""
+PRINT "-- LinkedList Reverse --"
+var ll3 = LinkedList()
+ll3:init()
+ll3:pushBack(1)
+ll3:pushBack(2)
+ll3:pushBack(3)
+ll3:reverse()
+check("ll reverse front",   ll3:peekFront() == 3)
+check("ll reverse back",    ll3:peekBack() == 1)
+
+-- Test 13: Grid2D
+PRINT ""
+PRINT "-- Grid2D --"
+var grid = Grid2D()
+grid:init(5, 5, 0)
+
+check("grid inBounds",      grid:inBounds(1, 1))
+check("grid inBounds edge", grid:inBounds(5, 5))
+check("grid out of bounds", grid:inBounds(6, 1) == false)
+check("grid get default",   grid:get(1, 1) == 0)
+
+grid:set(2, 3, 42)
+check("grid set/get",       grid:get(2, 3) == 42)
+grid:set(1, 1, 99)
+check("grid set corner",    grid:get(1, 1) == 99)
+
+grid:fill(7)
+check("grid fill",          grid:get(3, 3) == 7)
+
+var row2 = grid:getRow(2)
+check("grid getRow len",    len(row2) == 5)
+check("grid getRow val",    row2[1] == 7)
+
+var col3 = grid:getCol(3)
+check("grid getCol len",    len(col3) == 5)
+
+-- Test 14: Grid2D neighbors
+PRINT ""
+PRINT "-- Grid2D Neighbors --"
+var grid2 = Grid2D()
+grid2:init(3, 3, 0)
+var nb4 = grid2:getNeighbors4(2, 2)
+check("grid 4-neighbors 4",  len(nb4) == 4)
+
+var nb8 = grid2:getNeighbors8(2, 2)
+check("grid 8-neighbors 8",  len(nb8) == 8)
+
+var nb_edge = grid2:getNeighbors4(1, 1)
+check("grid corner 2 nb",    len(nb_edge) == 2)
+
+-- Test 15: Grid2D operations
+PRINT ""
+PRINT "-- Grid2D Operations --"
+var grid3 = Grid2D()
+grid3:init(4, 4, 0)
+grid3:set(1, 1, 5)
+grid3:set(2, 2, 5)
+grid3:set(3, 3, 5)
+check("grid countMatching",  grid3:countMatching(5) == 3)
+check("grid countMatching 0",grid3:countMatching(0) == 13)
+
+var pos = grid3:findFirst(5)
+check("grid findFirst",      pos ~= nil)
+check("grid findFirst r=1",  pos.r == 1)
+
+-- Test 16: Grid2D floodFill
+PRINT ""
+PRINT "-- Grid2D FloodFill --"
+var ff_grid = Grid2D()
+ff_grid:init(4, 4, 0)
+ff_grid:set(2, 2, 1)
+ff_grid:set(2, 3, 1)
+ff_grid:set(3, 2, 1)
+-- Flood fill from (1,1): should fill all 0s
+ff_grid:floodFill(1, 1, 9)
+check("floodFill corner",    ff_grid:get(1, 1) == 9)
+check("floodFill adjacent",  ff_grid:get(1, 2) == 9)
+check("floodFill blocked",   ff_grid:get(2, 2) == 1)
+
+-- Test 17: RingBuffer
+PRINT ""
+PRINT "-- RingBuffer --"
+var rb = RingBuffer()
+rb:init(4)
+check("rb empty",            rb:isEmpty())
+check("rb capacity 4",       rb:getCapacity() == 4)
+
+rb:write(1)
+rb:write(2)
+rb:write(3)
+check("rb size 3",           rb:size() == 3)
+check("rb peek 1",           rb:peek() == 1)
+check("rb not full",         rb:isFull() == false)
+
+rb:write(4)
+check("rb full",             rb:isFull())
+
+var r1 = rb:read()
+check("rb read 1",           r1 == 1)
+check("rb size after read",  rb:size() == 3)
+
+-- Test 18: RingBuffer overflow (circular)
+PRINT ""
+PRINT "-- RingBuffer Overflow --"
+var rb2 = RingBuffer()
+rb2:init(3)
+rb2:write(10)
+rb2:write(20)
+rb2:write(30)
+rb2:write(40)  -- overwrites 10
+check("rb overflow size",    rb2:size() == 3)
+check("rb overflow peek",    rb2:peek() == 20)
+
+var rb_arr = rb2:toArray()
+check("rb toArray size",     len(rb_arr) == 3)
+check("rb toArray[1]",       rb_arr[1] == 20)
+check("rb toArray[3]",       rb_arr[3] == 40)
+
+rb2:clear()
+check("rb clear",            rb2:isEmpty())
+
+-- Test 19: OrderedMap
+PRINT ""
+PRINT "-- OrderedMap --"
+var om = OrderedMap()
+om:init()
+check("om empty",            om:size() == 0)
+
+om:set("first", 1)
+om:set("second", 2)
+om:set("third", 3)
+check("om size 3",           om:size() == 3)
+check("om get first",        om:get("first") == 1)
+check("om has second",       om:has("second"))
+check("om no fourth",        om:has("fourth") == false)
+
+om:set("second", 99)
+check("om update",           om:get("second") == 99)
+check("om size still 3",     om:size() == 3)
+
+var keys = om:getKeys()
+check("om keys[1]",          keys[1] == "first")
+check("om keys[2]",          keys[2] == "second")
+
+var om_sum = 0
+om:forEach(func(k, v) om_sum += v end)
+check("om forEach sum",      om_sum == 103)
+
+om:remove("second")
+check("om remove",           om:has("second") == false)
+check("om size 2",           om:size() == 2)
+
+-- Test 20: Bag
+PRINT ""
+PRINT "-- Bag --"
+var bag = Bag()
+bag:init()
+bag:add("sword", 2)
+bag:add("potion", 5)
+bag:add("shield", 1)
+bag:add("potion", 3)
+
+check("bag count sword",     bag:count("sword") == 2)
+check("bag count potion",    bag:count("potion") == 8)
+check("bag has shield",      bag:has("shield"))
+check("bag total",           bag:totalCount() == 11)
+check("bag unique 3",        bag:uniqueCount() == 3)
+
+bag:remove("potion", 3)
+check("bag remove potion",   bag:count("potion") == 5)
+
+var mc = bag:most_common()
+check("bag most_common",     mc == "potion")
+
+bag:clear()
+check("bag clear",           bag:totalCount() == 0)
+
+-- Test 21: BitSet
+PRINT ""
+PRINT "-- BitSet --"
+var bs = BitSet()
+bs:init(16)
+check("bs all unset",        bs:countSet() == 0)
+check("bs size 16",          bs:size() == 16)
+
+bs:set(1)
+bs:set(4)
+bs:set(8)
+bs:set(16)
+check("bs set 4",            bs:countSet() == 4)
+check("bs isSet 1",          bs:isSet(1))
+check("bs isSet 8",          bs:isSet(8))
+check("bs not set 2",        bs:isSet(2) == false)
+
+bs:unset(8)
+check("bs unset 8",          bs:isSet(8) == false)
+check("bs count 3",          bs:countSet() == 3)
+
+bs:toggle(2)
+check("bs toggle on",        bs:isSet(2))
+bs:toggle(2)
+check("bs toggle off",       bs:isSet(2) == false)
+
+check("bs firstSet",         bs:firstSet() == 1)
+
+-- Test 22: BitSet operations
+PRINT ""
+PRINT "-- BitSet Operations --"
+var bs_a = BitSet()
+bs_a:init(8)
+bs_a:set(1)
+bs_a:set(2)
+bs_a:set(3)
+
+var bs_b = BitSet()
+bs_b:init(8)
+bs_b:set(2)
+bs_b:set(3)
+bs_b:set(4)
+
+var bs_and = bs_a:andWith(bs_b)
+check("bs AND countSet",     bs_and:countSet() == 2)
+check("bs AND bit 2",        bs_and:isSet(2))
+check("bs AND not bit 1",    bs_and:isSet(1) == false)
+
+var bs_or = bs_a:orWith(bs_b)
+check("bs OR countSet",      bs_or:countSet() == 4)
+check("bs OR bit 4",         bs_or:isSet(4))
+
+var bs_not = bs_a:notOf()
+check("bs NOT bit 1",        bs_not:isSet(1) == false)
+check("bs NOT bit 5",        bs_not:isSet(5))
+
+bs_a:setAll()
+check("bs setAll",           bs_a:countSet() == 8)
+
+bs_a:clearAll()
+check("bs clearAll",         bs_a:countSet() == 0)
+
+var bs_arr = bs_b:toArray()
+check("bs toArray size",     len(bs_arr) == 3)
+
+-- Final summary
+PRINT ""
+PRINT f"Results: {passed} passed, {failed} failed"
+if failed == 0 then
+  PRINT "All data structure tests passed!"
+else
+  PRINT f"WARNING: {failed} test(s) failed"
+end

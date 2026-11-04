@@ -1,0 +1,3 @@
+PRINT 5 > 3 ? "yes" : "no"
+PRINT 1 > 9 ? "yes" : "no"
+PRINT IF 5 > 3 THEN "block-yes" ELSE "block-no" END

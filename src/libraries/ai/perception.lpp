@@ -1,0 +1,523 @@
+-- ai/perception.lpp
+-- Lua++ NPC Perception System — vision cones, hearing, memory, alertness
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random,pow,
+--   atan,log,exp,tan (NOT asin,acos,fmod)
+--
+-- Self-contained by design (no cross-file `require` of
+-- ai/statemachine.lpp's Blackboard, ai/behavior_tree.lpp, or
+-- ai/utility_ai.lpp, even though this is a natural companion to all
+-- three -- a PerceptionSystem's alertness state is exactly the kind
+-- of thing an FSM transitions on or a Consideration reads), matching
+-- this stdlib's existing convention of every file being independently
+-- runnable/testable on its own.
+--
+-- Vision cone checks deliberately avoid needing atan2 or acos (NOT
+-- available on this math surface -- see quaternion.lpp's own
+-- fast-approximation workaround for that) by comparing the COSINE of
+-- the angle between the observer's facing direction and the direction
+-- to the target against cos(halfFov), rather than computing the angle
+-- itself and comparing against halfFov directly. This is also just
+-- the standard, faster technique real game engines use for FOV
+-- checks, independent of the math-surface constraint.
+--
+-- Classes:
+--   VisionSensor       -- range + field-of-view cone visibility check
+--   HearingSensor       -- range + distance-attenuated loudness check
+--   PerceptionMemory     -- "last known position" tracking with decay
+--   AlertnessTracker     -- 0..1 continuous alert meter with named states
+--   PerceptionSystem     -- ties all four together for one NPC watcher
+
+-- ============================================================
+-- VISIONSENSOR
+-- ============================================================
+
+Class VisionSensor
+    var range = 10.0
+    var fovRadians = 1.5708    -- full cone angle (default: 90 degrees)
+    var facingAngle = 0.0        -- radians; direction the sensor currently points
+
+    constructor(range, fovRadians, facingAngle)
+        self.range = range ?? 10.0
+        self.fovRadians = fovRadians ?? 1.5708
+        self.facingAngle = facingAngle ?? 0.0
+    end
+
+    func setFacing(angleRadians)
+        self.facingAngle = angleRadians
+    end
+
+    -- True if (targetX,targetY) is within range AND inside the vision
+    -- cone from (observerX,observerY), AND (if `obstructionFn` is
+    -- given) not blocked: `obstructionFn(observerX, observerY,
+    -- targetX, targetY)` should return true when line-of-sight is
+    -- blocked (e.g. a wall in between) -- passing an obstruction
+    -- check in rather than doing raycasting internally keeps this
+    -- file self-contained; wire it up to a real raycast (e.g.
+    -- physics/collision.lpp's Raycast) at the call site.
+    func canSee(observerX, observerY, targetX, targetY, obstructionFn)
+        var dx = targetX - observerX
+        var dy = targetY - observerY
+        var dist = sqrt(dx * dx + dy * dy)
+
+        if dist > self.range then return false end
+
+        -- A target essentially on top of the observer is trivially
+        -- visible regardless of facing direction (the direction
+        -- vector would be degenerate/undefined otherwise).
+        if dist >= 0.0001 then
+            var ndx = dx / dist
+            var ndy = dy / dist
+            var fx = cos(self.facingAngle)
+            var fy = sin(self.facingAngle)
+            var cosAngle = fx * ndx + fy * ndy
+            var cosHalfFov = cos(self.fovRadians * 0.5)
+            if cosAngle < cosHalfFov then return false end
+        end
+
+        if obstructionFn != nil then
+            if obstructionFn(observerX, observerY, targetX, targetY) then
+                return false
+            end
+        end
+
+        return true
+    end
+end
+
+-- ============================================================
+-- HEARINGSENSOR
+-- ============================================================
+
+Class HearingSensor
+    var range = 15.0
+    var threshold = 1.0   -- minimum effective (post-falloff) loudness to notice
+
+    constructor(range, threshold)
+        self.range = range ?? 15.0
+        self.threshold = threshold ?? 1.0
+    end
+
+    -- Simple inverse-distance falloff (not inverse-square -- keeps
+    -- values from collapsing toward zero too quickly at short range,
+    -- a common simplified model for game audio perception rather
+    -- than physically exact sound propagation): effective loudness =
+    -- loudness / (1 + distance). Returns false outright beyond
+    -- `range`, regardless of how loud the source is.
+    func canHear(distance, loudness)
+        if distance > self.range then return false end
+        var effective = loudness / (1.0 + distance)
+        return effective >= self.threshold
+    end
+end
+
+-- ============================================================
+-- PERCEPTIONMEMORY -- "last known position" tracking with decay
+-- ============================================================
+
+Class PerceptionMemory
+    var entries = nil          -- {} targetId -> {x=, y=, lastSeenTime=}
+    var memoryDuration = 5.0     -- seconds an entry survives without being refreshed
+
+    constructor(memoryDuration)
+        self.entries = {}
+        self.memoryDuration = memoryDuration ?? 5.0
+    end
+
+    -- Records (or overwrites) a target's last-known position and the
+    -- time it was perceived.
+    func record(targetId, x, y, currentTime)
+        self.entries[targetId] = {x = x, y = y, lastSeenTime = currentTime}
+    end
+
+    func forget(targetId)
+        self.entries[targetId] = nil
+    end
+
+    func isRemembered(targetId)
+        return self.entries[targetId] != nil
+    end
+
+    func getKnownPosition(targetId)
+        var e = self.entries[targetId]
+        if e == nil then return nil end
+        return {x = e.x, y = e.y}
+    end
+
+    func getLastSeenTime(targetId)
+        var e = self.entries[targetId]
+        if e == nil then return nil end
+        return e.lastSeenTime
+    end
+
+    -- Removes every entry whose lastSeenTime is more than
+    -- memoryDuration seconds before `currentTime` -- call this once
+    -- per update tick to age out stale memories.
+    func decay(currentTime)
+        var staleIds = Array()
+        FOR id, e IN self.entries DO
+            if (currentTime - e.lastSeenTime) > self.memoryDuration then
+                staleIds:push(id)
+            end
+        END
+        var i = 1
+        var n = staleIds:len()
+        WHILE i <= n DO
+            self.entries[staleIds:get(i)] = nil
+            i += 1
+        END
+    end
+
+    func rememberedCount()
+        var n = 0
+        FOR id, e IN self.entries DO
+            n = n + 1
+        END
+        return n
+    end
+end
+
+-- ============================================================
+-- ALERTNESSTRACKER -- a continuous 0..1 alert meter
+-- ============================================================
+-- Modeled the same "fast rise, slower fall" shape as
+-- audio/dsp.lpp's EnvelopeFollower -- an NPC should notice trouble
+-- quickly but calm back down more gradually, which is both more
+-- realistic and fairer to the player (no instant-relock the moment
+-- they duck out of sight for a frame).
+
+Class AlertnessTracker
+    var level = 0.0
+    var suspiciousThreshold = 0.3
+    var alertThreshold = 0.8
+    var riseRate = 0.5    -- level gained per second while perceiving
+    var fallRate = 0.15    -- level lost per second while not perceiving
+
+    constructor(suspiciousThreshold, alertThreshold, riseRate, fallRate)
+        self.level = 0.0
+        self.suspiciousThreshold = suspiciousThreshold ?? 0.3
+        self.alertThreshold = alertThreshold ?? 0.8
+        self.riseRate = riseRate ?? 0.5
+        self.fallRate = fallRate ?? 0.15
+    end
+
+    func update(dt, isPerceiving)
+        if isPerceiving then
+            self.level = self.level + self.riseRate * dt
+            if self.level > 1.0 then self.level = 1.0 end
+        else
+            self.level = self.level - self.fallRate * dt
+            if self.level < 0.0 then self.level = 0.0 end
+        end
+        return self.level
+    end
+
+    func getState()
+        if self.level >= self.alertThreshold then return "alert" end
+        if self.level >= self.suspiciousThreshold then return "suspicious" end
+        return "unaware"
+    end
+
+    func isAlert()
+        return self.level >= self.alertThreshold
+    end
+
+    func isSuspicious()
+        return self.level >= self.suspiciousThreshold
+    end
+
+    func reset()
+        self.level = 0.0
+    end
+end
+
+-- ============================================================
+-- PERCEPTIONSYSTEM -- ties everything together for one NPC watcher
+-- ============================================================
+
+Class PerceptionSystem
+    var vision = nil
+    var hearing = nil
+    var memory = nil
+    var alertness = nil
+
+    constructor(vision, hearing, memory, alertness)
+        self.vision = vision or VisionSensor()
+        self.hearing = hearing or HearingSensor()
+        self.memory = memory or PerceptionMemory()
+        self.alertness = alertness or AlertnessTracker()
+    end
+
+    -- `targets`: an Array of {id=, x=, y=, loudness=} (loudness may
+    -- be nil for a silent/non-audible target -- it'll only ever be
+    -- detected via vision in that case). Runs vision + hearing checks
+    -- against every target, records any detected target's position
+    -- into memory, ages out stale memory entries, and feeds whether
+    -- ANY target was perceived this tick into the alertness tracker.
+    -- Returns an Array() of the target ids actually perceived (by
+    -- sight or sound) THIS tick specifically -- not the same as
+    -- "remembered", which can include targets no longer currently
+    -- perceived at all.
+    func update(dt, observerX, observerY, observerFacingAngle, targets, currentTime, obstructionFn)
+        self.vision:setFacing(observerFacingAngle)
+
+        var perceivedThisTick = Array()
+        var anyPerceived = false
+
+        var i = 1
+        var n = targets:len()
+        WHILE i <= n DO
+            var target = targets:get(i)
+            var seen = self.vision:canSee(observerX, observerY, target.x, target.y, obstructionFn)
+            var heard = false
+            if target.loudness != nil then
+                var dx = target.x - observerX
+                var dy = target.y - observerY
+                var dist = sqrt(dx * dx + dy * dy)
+                heard = self.hearing:canHear(dist, target.loudness)
+            end
+
+            if seen or heard then
+                self.memory:record(target.id, target.x, target.y, currentTime)
+                perceivedThisTick:push(target.id)
+                anyPerceived = true
+            end
+
+            i += 1
+        END
+
+        self.memory:decay(currentTime)
+        self.alertness:update(dt, anyPerceived)
+
+        return perceivedThisTick
+    end
+
+    func getAlertState()
+        return self.alertness:getState()
+    end
+
+    func knowsAbout(targetId)
+        return self.memory:isRemembered(targetId)
+    end
+
+    func lastKnownPosition(targetId)
+        return self.memory:getKnownPosition(targetId)
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func perc_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func perc_approx(a, b, tol)
+    var t = tol ?? 0.01
+    return abs(a - b) < t
+end
+
+var PERC_PI = 3.14159265358979
+
+func perc_run_tests()
+    PRINT "=== ai/perception.lpp self-tests ==="
+
+    -- Test 1: VisionSensor sees a target directly ahead within range
+    var vis = VisionSensor(10.0, PERC_PI, 0.0)  -- 180deg FOV, facing +X
+    perc_check("a target directly ahead within range is visible",
+        vis:canSee(0.0, 0.0, 5.0, 0.0, nil))
+
+    -- Test 2: VisionSensor does not see a target beyond range
+    perc_check("a target beyond range is not visible even directly ahead",
+        not vis:canSee(0.0, 0.0, 50.0, 0.0, nil))
+
+    -- Test 3: a 180-degree FOV does not see a target directly behind
+    perc_check("a target directly behind is outside a 180deg FOV",
+        not vis:canSee(0.0, 0.0, -5.0, 0.0, nil))
+
+    -- Test 4: a 180-degree FOV sees a target exactly perpendicular (at the edge)
+    perc_check("a target exactly at the edge of a 180deg FOV is visible (boundary inclusive)",
+        vis:canSee(0.0, 0.0, 0.0, 5.0, nil))
+
+    -- Test 5: a narrower FOV correctly excludes a target just past its edge
+    var narrowVis = VisionSensor(10.0, PERC_PI / 2.0, 0.0)  -- 90deg FOV (45deg half-angle), facing +X
+    var justInsideAngle = (PERC_PI / 2.0) * 0.44  -- 44 degrees off-axis (within the 45deg half-angle)
+    var justOutsideAngle = (PERC_PI / 2.0) * 0.56  -- 56 degrees off-axis (outside it)
+    var insideX = 10.0 * cos(justInsideAngle)
+    var insideY = 10.0 * sin(justInsideAngle)
+    var outsideX = 10.0 * cos(justOutsideAngle)
+    var outsideY = 10.0 * sin(justOutsideAngle)
+    perc_check("a target just inside a narrower FOV's edge is visible",
+        narrowVis:canSee(0.0, 0.0, insideX, insideY, nil))
+    perc_check("a target just outside a narrower FOV's edge is not visible",
+        not narrowVis:canSee(0.0, 0.0, outsideX, outsideY, nil))
+
+    -- Test 6: an obstruction callback correctly blocks an otherwise-visible target
+    var blockedVis = VisionSensor(10.0, PERC_PI, 0.0)
+    var alwaysBlocked = func(ox, oy, tx, ty) return true end
+    perc_check("an obstruction callback that reports 'blocked' hides an otherwise-visible target",
+        not blockedVis:canSee(0.0, 0.0, 5.0, 0.0, alwaysBlocked))
+    var neverBlocked = func(ox, oy, tx, ty) return false end
+    perc_check("an obstruction callback that reports 'clear' still allows visibility",
+        blockedVis:canSee(0.0, 0.0, 5.0, 0.0, neverBlocked))
+
+    -- Test 7: a target essentially co-located with the observer is trivially visible
+    var degenerateVis = VisionSensor(10.0, 0.1, 0.0)  -- a very narrow FOV
+    perc_check("a target at (essentially) the observer's own position is trivially visible",
+        degenerateVis:canSee(5.0, 5.0, 5.0, 5.0, nil))
+
+    -- Test 8: HearingSensor hears a loud enough sound within range
+    var hear = HearingSensor(20.0, 1.0)
+    perc_check("a loud sound within range is heard", hear:canHear(5.0, 10.0))
+
+    -- Test 9: HearingSensor does not hear anything beyond its range, however loud
+    perc_check("even an extremely loud sound beyond range is not heard",
+        not hear:canHear(100.0, 10000.0))
+
+    -- Test 10: HearingSensor does not hear a quiet sound below threshold, even within range
+    perc_check("a quiet sound within range but below threshold is not heard",
+        not hear:canHear(2.0, 0.5))
+
+    -- Test 11: HearingSensor boundary -- effective loudness exactly at threshold counts as heard
+    -- loudness=10, distance=9 -> effective = 10/(1+9) = 1.0, threshold=1.0
+    perc_check("effective loudness exactly at the threshold counts as heard",
+        hear:canHear(9.0, 10.0))
+
+    -- Test 12: PerceptionMemory record + isRemembered
+    var mem = PerceptionMemory(5.0)
+    mem:record("goblin1", 10.0, 20.0, 0.0)
+    perc_check("a recorded target is remembered", mem:isRemembered("goblin1"))
+    perc_check("an unrecorded target is not remembered", not mem:isRemembered("goblin2"))
+
+    -- Test 13: PerceptionMemory getKnownPosition returns the recorded coordinates
+    var knownPos = mem:getKnownPosition("goblin1")
+    perc_check("getKnownPosition returns the exact recorded coordinates",
+        knownPos.x == 10.0 and knownPos.y == 20.0)
+
+    -- Test 14: PerceptionMemory decay removes stale entries beyond memoryDuration
+    mem:decay(6.0)  -- 6 seconds later, memoryDuration is 5.0
+    perc_check("decay removes an entry older than memoryDuration",
+        not mem:isRemembered("goblin1"))
+
+    -- Test 15: PerceptionMemory decay keeps entries still within memoryDuration
+    mem:record("goblin3", 1.0, 1.0, 10.0)
+    mem:decay(13.0)  -- only 3 seconds later, within the 5.0s duration
+    perc_check("decay keeps an entry still within memoryDuration",
+        mem:isRemembered("goblin3"))
+
+    -- Test 16: PerceptionMemory forget explicitly removes an entry immediately
+    mem:forget("goblin3")
+    perc_check("forget immediately removes a target regardless of memoryDuration",
+        not mem:isRemembered("goblin3"))
+
+    -- Test 17: PerceptionMemory record overwrites a previous entry for the same id
+    mem:record("goblin4", 1.0, 1.0, 0.0)
+    mem:record("goblin4", 99.0, 99.0, 5.0)
+    var overwritten = mem:getKnownPosition("goblin4")
+    perc_check("re-recording the same target id overwrites its stored position",
+        overwritten.x == 99.0 and overwritten.y == 99.0)
+
+    -- Test 18: AlertnessTracker starts unaware at level 0
+    var alert = AlertnessTracker(0.3, 0.8, 0.5, 0.15)
+    perc_check("a fresh alertness tracker starts at level 0 and is unaware",
+        alert.level == 0.0 and alert:getState() == "unaware")
+
+    -- Test 19: AlertnessTracker rises while perceiving and crosses the suspicious threshold
+    alert:update(1.0, true)  -- +0.5 over 1 second at riseRate=0.5
+    perc_check("alertness rises while perceiving and crosses the suspicious threshold",
+        alert:getState() == "suspicious" and perc_approx(alert.level, 0.5))
+
+    -- Test 20: AlertnessTracker continues rising to cross the alert threshold
+    alert:update(1.0, true)  -- another +0.5, clamped at 1.0
+    perc_check("continued perceiving eventually crosses the alert threshold",
+        alert:isAlert())
+
+    -- Test 21: AlertnessTracker level clamps at 1.0, never overshoots
+    perc_check("alertness level clamps at 1.0 and never overshoots", alert.level == 1.0)
+
+    -- Test 22: AlertnessTracker falls while not perceiving
+    alert:update(1.0, false)  -- -0.15 over 1 second at fallRate=0.15
+    perc_check("alertness falls while not perceiving",
+        perc_approx(alert.level, 0.85))
+
+    -- Test 23: AlertnessTracker level clamps at 0.0, never goes negative
+    var freshAlert = AlertnessTracker(0.3, 0.8, 0.5, 0.15)
+    freshAlert:update(10.0, false)  -- would go deeply negative without clamping
+    perc_check("alertness level clamps at 0.0 and never goes negative",
+        freshAlert.level == 0.0)
+
+    -- Test 24: AlertnessTracker reset returns to level 0
+    alert:reset()
+    perc_check("reset returns alertness to level 0", alert.level == 0.0)
+
+    -- Test 25: PerceptionSystem detects a visible target and records it in memory
+    var sys = PerceptionSystem(
+        VisionSensor(10.0, PERC_PI, 0.0),
+        HearingSensor(15.0, 1.0),
+        PerceptionMemory(5.0),
+        AlertnessTracker(0.3, 0.8, 0.5, 0.15)
+    )
+    var targets1 = Array({id = "enemyA", x = 5.0, y = 0.0, loudness = nil})
+    var perceived1 = sys:update(0.1, 0.0, 0.0, 0.0, targets1, 0.0, nil)
+    perc_check("PerceptionSystem detects a directly-visible target",
+        perceived1:len() == 1 and perceived1:get(1) == "enemyA")
+    perc_check("PerceptionSystem records a detected target's position in memory",
+        sys:knowsAbout("enemyA"))
+
+    -- Test 26: PerceptionSystem detects nothing when a target is both out of sight and out of hearing
+    var targets2 = Array({id = "farAway", x = 500.0, y = 500.0, loudness = 0.1})
+    var perceived2 = sys:update(0.1, 0.0, 0.0, 0.0, targets2, 1.0, nil)
+    perc_check("PerceptionSystem detects nothing for a target outside both vision and hearing range",
+        perceived2:len() == 0)
+
+    -- Test 27: PerceptionSystem detects a target via hearing even when it's outside the vision FOV
+    var narrowSys = PerceptionSystem(
+        VisionSensor(20.0, 0.2, 0.0),  -- a very narrow FOV, facing +X
+        HearingSensor(20.0, 1.0),
+        PerceptionMemory(5.0),
+        AlertnessTracker(0.3, 0.8, 0.5, 0.15)
+    )
+    var targets3 = Array({id = "loudBehind", x = -5.0, y = 0.0, loudness = 20.0})  -- directly behind, but loud
+    var perceived3 = narrowSys:update(0.1, 0.0, 0.0, 0.0, targets3, 0.0, nil)
+    perc_check("PerceptionSystem detects an out-of-FOV target via hearing alone",
+        perceived3:len() == 1 and perceived3:get(1) == "loudBehind")
+
+    -- Test 28: PerceptionSystem raises alertness while continuously perceiving a target
+    var alertSys = PerceptionSystem(
+        VisionSensor(10.0, PERC_PI, 0.0),
+        HearingSensor(15.0, 1.0),
+        PerceptionMemory(5.0),
+        AlertnessTracker(0.3, 0.8, 0.5, 0.15)
+    )
+    var visibleTarget = Array({id = "watched", x = 3.0, y = 0.0, loudness = nil})
+    alertSys:update(1.0, 0.0, 0.0, 0.0, visibleTarget, 0.0, nil)
+    alertSys:update(1.0, 0.0, 0.0, 0.0, visibleTarget, 1.0, nil)
+    perc_check("continuously perceiving a target raises the system's alertness",
+        alertSys:getAlertState() != "unaware")
+
+    -- Test 29: PerceptionSystem still "knows about" a target after it's no longer directly perceived (within memory duration)
+    var loseSightTargets = Array()  -- target list now empty -- the target has left sight/hearing
+    alertSys:update(0.1, 0.0, 0.0, 0.0, loseSightTargets, 2.0, nil)
+    perc_check("PerceptionSystem still remembers a target's last known position shortly after losing direct perception",
+        alertSys:knowsAbout("watched"))
+    var lastKnown = alertSys:lastKnownPosition("watched")
+    perc_check("lastKnownPosition reflects where the target was last actually perceived",
+        lastKnown.x == 3.0 and lastKnown.y == 0.0)
+
+    -- Test 30: PerceptionSystem eventually forgets a target once memoryDuration has elapsed without re-perceiving it
+    alertSys:update(0.1, 0.0, 0.0, 0.0, loseSightTargets, 10.0, nil)  -- well past the 5.0s memory duration since t=1.0
+    perc_check("PerceptionSystem eventually forgets a target after memoryDuration elapses",
+        not alertSys:knowsAbout("watched"))
+
+    PRINT "=== All ai/perception.lpp tests passed ==="
+end
+
+if __MAIN__ then perc_run_tests() end

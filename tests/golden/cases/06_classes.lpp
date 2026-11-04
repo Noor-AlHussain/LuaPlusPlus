@@ -1,0 +1,15 @@
+Class Animal
+    var name = "?"
+    func init(n) self.name = n end
+    func speak() return self.name .. " makes a sound" end
+end
+
+Class Dog extends Animal
+    func speak() return self.name .. " barks" end
+end
+
+var rex = new Dog("Rex")
+PRINT rex:speak()
+
+var generic = Animal("Cat")
+PRINT generic:speak()

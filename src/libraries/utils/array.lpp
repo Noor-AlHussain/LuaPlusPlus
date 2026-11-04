@@ -1,0 +1,390 @@
+-- Lua++ Array Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 04 -- utils/array.lpp
+--
+-- Enhanced Array system for game development:
+-- sorting, filtering, mapping, bulk operations
+
+-- ============================================================
+-- ARRAY EXTENDED -- wraps Array with game-focused methods
+-- ============================================================
+
+Class ArrayList
+    var data   = nil
+    var size   = 0
+
+    func init()
+        self.data = Array()
+        self.size = 0
+    end
+
+    func push(val)
+        push(self.data, val)
+        self.size = self.size + 1
+        return self
+    end
+
+    func pop()
+        IF self.size == 0 THEN return nil END
+        self.size = self.size - 1
+        return pop(self.data)
+    end
+
+    func get(index)
+        return self.data[index]
+    end
+
+    func set(index, val)
+        self.data[index] = val
+        return self
+    end
+
+    func first()
+        IF self.size == 0 THEN return nil END
+        return self.data[1]
+    end
+
+    func last()
+        IF self.size == 0 THEN return nil END
+        return self.data[self.size]
+    end
+
+    func isEmpty()
+        return self.size == 0
+    end
+
+    func clear()
+        self.data = Array()
+        self.size = 0
+        return self
+    end
+
+    func contains(val)
+        FOR i = 1, self.size DO
+            IF self.data[i] == val THEN return true END
+        END
+        return false
+    end
+
+    func indexOf(val)
+        FOR i = 1, self.size DO
+            IF self.data[i] == val THEN return i END
+        END
+        return -1
+    end
+
+    func removeAt(index)
+        IF index < 1 or index > self.size THEN return self END
+        var newData = Array()
+        FOR i = 1, self.size DO
+            IF i != index THEN push(newData, self.data[i]) END
+        END
+        self.data = newData
+        self.size = self.size - 1
+        return self
+    end
+
+    func remove(val)
+        var idx = self.indexOf(val)
+        IF idx >= 0 THEN self.removeAt(idx) END
+        return self
+    end
+
+    func insert(index, val)
+        var newData = Array()
+        FOR i = 1, self.size DO
+            IF i == index THEN push(newData, val) END
+            push(newData, self.data[i])
+        END
+        IF index > self.size THEN push(newData, val) END
+        self.data = newData
+        self.size = self.size + 1
+        return self
+    end
+
+    func reverse()
+        var result = ArrayList()
+        FOR i = self.size, 1, -1 DO
+            result.push(self.data[i])
+        END
+        return result
+    end
+
+    func slice(from, to)
+        var result = ArrayList()
+        var stop = to ?? self.size
+        FOR i = from, stop DO
+            result.push(self.data[i])
+        END
+        return result
+    end
+
+    func concat(other)
+        var result = ArrayList()
+        FOR i = 1, self.size DO
+            result.push(self.data[i])
+        END
+        FOR i = 1, other.size DO
+            result.push(other.data[i])
+        END
+        return result
+    end
+
+    func forEach(fn)
+        FOR i = 1, self.size DO
+            fn(self.data[i], i)
+        END
+        return self
+    end
+
+    func map(fn)
+        var result = ArrayList()
+        FOR i = 1, self.size DO
+            result.push(fn(self.data[i], i))
+        END
+        return result
+    end
+
+    func filter(fn)
+        var result = ArrayList()
+        FOR i = 1, self.size DO
+            IF fn(self.data[i], i) THEN
+                result.push(self.data[i])
+            END
+        END
+        return result
+    end
+
+    func reduce(fn, initial)
+        var acc = initial
+        FOR i = 1, self.size DO
+            acc = fn(acc, self.data[i], i)
+        END
+        return acc
+    end
+
+    func find(fn)
+        FOR i = 1, self.size DO
+            IF fn(self.data[i]) THEN return self.data[i] END
+        END
+        return nil
+    end
+
+    func findIndex(fn)
+        FOR i = 1, self.size DO
+            IF fn(self.data[i]) THEN return i END
+        END
+        return -1
+    end
+
+    func any(fn)
+        FOR i = 1, self.size DO
+            IF fn(self.data[i]) THEN return true END
+        END
+        return false
+    end
+
+    func all(fn)
+        FOR i = 1, self.size DO
+            IF not fn(self.data[i]) THEN return false END
+        END
+        return true
+    end
+
+    func count(fn)
+        var n = 0
+        FOR i = 1, self.size DO
+            IF fn(self.data[i]) THEN n = n + 1 END
+        END
+        return n
+    end
+
+    func sum()
+        var total = 0
+        FOR i = 1, self.size DO
+            total = total + self.data[i]
+        END
+        return total
+    end
+
+    func average()
+        IF self.size == 0 THEN return 0 END
+        return self.sum() / self.size
+    end
+
+    func min()
+        IF self.size == 0 THEN return nil END
+        var m = self.data[1]
+        FOR i = 2, self.size DO
+            IF self.data[i] < m THEN m = self.data[i] END
+        END
+        return m
+    end
+
+    func max()
+        IF self.size == 0 THEN return nil END
+        var m = self.data[1]
+        FOR i = 2, self.size DO
+            IF self.data[i] > m THEN m = self.data[i] END
+        END
+        return m
+    end
+
+    func shuffle()
+        var result = ArrayList()
+        var used   = Array()
+        FOR i = 1, self.size DO push(used, false) END
+        FOR count = 1, self.size DO
+            var idx
+            REPEAT
+                idx = random(1, self.size)
+            UNTIL not used[idx]
+            used[idx] = true
+            result.push(self.data[idx])
+        END
+        return result
+    end
+
+    func unique()
+        var result = ArrayList()
+        FOR i = 1, self.size DO
+            IF not result.contains(self.data[i]) THEN
+                result.push(self.data[i])
+            END
+        END
+        return result
+    end
+
+    func flatten()
+        var result = ArrayList()
+        FOR i = 1, self.size DO
+            var item = self.data[i]
+            result.push(item)
+        END
+        return result
+    end
+
+    func take(n)
+        return self.slice(1, min(n, self.size))
+    end
+
+    func skip(n)
+        IF n >= self.size THEN return ArrayList() END
+        return self.slice(n + 1, self.size)
+    end
+
+    func fill(val, count)
+        var result = ArrayList()
+        FOR i = 1, count DO
+            result.push(val)
+        END
+        return result
+    end
+
+    func zip(other)
+        var result = ArrayList()
+        var len    = min(self.size, other.size)
+        FOR i = 1, len DO
+            var pair = Array(self.data[i], other.data[i])
+            result.push(pair)
+        END
+        return result
+    end
+
+    func toString()
+        var s = "["
+        FOR i = 1, self.size DO
+            IF i > 1 THEN s = s .. ", " END
+            s = s .. tostring(self.data[i])
+        END
+        return s .. "]"
+    end
+
+    static func from(arr)
+        var result = ArrayList()
+        FOR i = 1, len(arr) DO
+            result.push(arr[i])
+        END
+        return result
+    end
+
+    static func range(start, stop, step)
+        var result = ArrayList()
+        var s = step ?? 1
+        FOR i = start, stop, s DO
+            result.push(i)
+        END
+        return result
+    end
+
+    static func of()
+        return ArrayList()
+    end
+end
+
+-- ============================================================
+-- POOL -- Object Pool for performance-critical game objects
+-- ============================================================
+
+Class ObjectPool
+    var pool     = nil
+    var active   = nil
+    var factory  = nil
+    var maxSize  = 100
+
+    func init(factoryFn, maxSz)
+        self.pool    = ArrayList()
+        self.active  = ArrayList()
+        self.factory = factoryFn
+        self.maxSize = maxSz ?? 100
+    end
+
+    func acquire()
+        var obj = nil
+        IF self.pool.isEmpty() THEN
+            IF self.active.size < self.maxSize THEN
+                obj = self.factory()
+            END
+        ELSE
+            obj = self.pool.pop()
+        END
+        IF obj != nil THEN
+            self.active.push(obj)
+        END
+        return obj
+    end
+
+    func release(obj)
+        var idx = self.active.indexOf(obj)
+        IF idx >= 0 THEN
+            self.active.removeAt(idx)
+            self.pool.push(obj)
+        END
+    end
+
+    func releaseAll()
+        FOR i = 1, self.active.size DO
+            self.pool.push(self.active.data[i])
+        END
+        self.active.clear()
+    end
+
+    func activeCount()
+        return self.active.size
+    end
+
+    func pooledCount()
+        return self.pool.size
+    end
+
+    func totalCount()
+        return self.active.size + self.pool.size
+    end
+
+    func preWarm(count)
+        FOR i = 1, count DO
+            self.pool.push(self.factory())
+        END
+    end
+end

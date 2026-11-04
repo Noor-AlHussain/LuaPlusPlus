@@ -1,0 +1,4 @@
+-- expect: LPP1004 line=3
+var o = {}
+o:go
+PRINT(1)

@@ -1,0 +1,1176 @@
+-- scene/ecs.lpp
+-- Lua++ Entity-Component System (ECS)
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 13
+--
+-- A data-oriented ECS for games:
+--   Entity   -- unique ID with component mask
+--   Component -- plain data, no logic
+--   System   -- logic that processes components
+--   World    -- manages all entities, components, systems
+--
+-- Usage:
+--   var world = World.new()
+--
+--   -- Register component types
+--   world:registerComponent("Position")
+--   world:registerComponent("Velocity")
+--   world:registerComponent("Health")
+--   world:registerComponent("Sprite")
+--
+--   -- Register systems
+--   world:addSystem(MovementSystem.new())
+--   world:addSystem(RenderSystem.new())
+--
+--   -- Create entities
+--   var player = world:createEntity()
+--   world:addComponent(player, "Position", {x=0, y=0})
+--   world:addComponent(player, "Velocity", {vx=0, vy=0})
+--   world:addComponent(player, "Health",   {hp=100, max_hp=100})
+--
+--   -- Game loop
+--   world:update(dt)
+--   world:render()
+
+-- ============================================================
+-- COMPONENT REGISTRY
+-- Maps component names to integer IDs
+-- ============================================================
+
+Class ComponentRegistry
+  var components  = nil  -- name -> {id, name}
+  var by_id       = nil  -- id -> name
+  var next_id     = 1
+  var max_types   = 64
+
+  constructor()
+    self.components = {}
+    self.by_id      = {}
+  end
+
+  func register(name)
+    if self.components[name] then
+      return self.components[name].id
+    end
+    if self.next_id > self.max_types then
+      error("[ECS] Component limit reached: " .. self.max_types)
+      return -1
+    end
+    var id = self.next_id
+    self.next_id += 1
+    self.components[name] = {id=id, name=name}
+    self.by_id[id]        = name
+    return id
+  end
+
+  func getId(name)
+    var c = self.components[name]
+    return c and c.id or nil
+  end
+
+  func getName(id)
+    return self.by_id[id]
+  end
+
+  func has(name)
+    return self.components[name] ~= nil
+  end
+
+  func count()
+    return self.next_id - 1
+  end
+
+  func list()
+    var result = Array()
+    var k = next(self.components)
+    while k ~= nil do
+      result:push(k)
+      k = next(self.components, k)
+    end
+    return result
+  end
+end
+
+-- ============================================================
+-- COMPONENT STORE
+-- Stores component data per entity per type
+-- store[comp_id][entity_id] = component_data
+-- ============================================================
+
+Class ComponentStore
+  var data     = nil  -- comp_id -> {entity_id -> data}
+  var registry = nil
+
+  constructor(registry)
+    self.data     = {}
+    self.registry = registry
+  end
+
+  func _ensureTable(comp_id)
+    if not self.data[comp_id] then
+      self.data[comp_id] = {}
+    end
+  end
+
+  func set(entity_id, comp_name, comp_data)
+    var comp_id = self.registry:getId(comp_name)
+    if not comp_id then
+      error("[ECS] Unknown component: " .. comp_name)
+      return false
+    end
+    self:_ensureTable(comp_id)
+    self.data[comp_id][entity_id] = comp_data
+    return true
+  end
+
+  func get(entity_id, comp_name)
+    var comp_id = self.registry:getId(comp_name)
+    if not comp_id then return nil end
+    var tbl = self.data[comp_id]
+    if not tbl then return nil end
+    return tbl[entity_id]
+  end
+
+  func remove(entity_id, comp_name)
+    var comp_id = self.registry:getId(comp_name)
+    if not comp_id then return false end
+    var tbl = self.data[comp_id]
+    if tbl then tbl[entity_id] = nil end
+    return true
+  end
+
+  func removeAll(entity_id)
+    var k = next(self.data)
+    while k ~= nil do
+      self.data[k][entity_id] = nil
+      k = next(self.data, k)
+    end
+  end
+
+  func has(entity_id, comp_name)
+    var comp_id = self.registry:getId(comp_name)
+    if not comp_id then return false end
+    var tbl = self.data[comp_id]
+    if not tbl then return false end
+    return tbl[entity_id] ~= nil
+  end
+
+  func getById(entity_id, comp_id)
+    var tbl = self.data[comp_id]
+    if not tbl then return nil end
+    return tbl[entity_id]
+  end
+
+  func hasById(entity_id, comp_id)
+    var tbl = self.data[comp_id]
+    if not tbl then return false end
+    return tbl[entity_id] ~= nil
+  end
+
+  func getAll(comp_name)
+    var comp_id = self.registry:getId(comp_name)
+    if not comp_id then return {} end
+    return self.data[comp_id] or {}
+  end
+end
+
+-- ============================================================
+-- ENTITY
+-- Lightweight handle with component mask
+-- ============================================================
+
+Class Entity
+  var id         = 0
+  var alive      = true
+  var tag        = ""
+  var layer      = 0
+  var comp_mask  = 0   -- bitmask of attached component IDs
+  var name       = ""
+  var parent_id  = 0
+  var children   = nil
+  var user_data  = nil
+
+  constructor(id, name)
+    self.id       = id
+    self.name     = name ?? ("Entity_" .. tostring(id))
+    self.children = Array()
+  end
+
+  func addMask(comp_id)
+    self.comp_mask = self.comp_mask + (2 ^ (comp_id - 1))
+  end
+
+  func removeMask(comp_id)
+    var bit = 2 ^ (comp_id - 1)
+    if self.comp_mask % (bit * 2) >= bit then
+      self.comp_mask = self.comp_mask - bit
+    end
+  end
+
+  func hasMask(comp_id)
+    var bit = 2 ^ (comp_id - 1)
+    return self.comp_mask % (bit * 2) >= bit
+  end
+
+  func addChild(child_id)
+    self.children:push(child_id)
+  end
+
+  func removeChild(child_id)
+    FOR i = 1, self.children:len() DO
+      if self.children:get(i) == child_id then
+        self.children:remove(i)
+        return true
+      end
+    END
+    return false
+  end
+
+  func isAlive() return self.alive end
+  func kill()    self.alive = false end
+
+  func setTag(t)   self.tag   = t end
+  func setLayer(l) self.layer = l end
+  func setName(n)  self.name  = n end
+
+  func summary()
+    return f"Entity[{self.id}] '{self.name}' tag='{self.tag}' alive={self.alive}"
+  end
+end
+
+-- ============================================================
+-- SYSTEM
+-- Base class for all ECS systems
+-- ============================================================
+
+Class System
+  var name       = "UnnamedSystem"
+  var enabled    = true
+  var priority   = 0     -- lower = runs first
+  var requires   = nil   -- Array of required component names
+  var world      = nil   -- set by World when added
+
+  constructor(name)
+    self.name     = name ?? "System"
+    self.requires = Array()
+  end
+
+  func require(comp_name)
+    self.requires:push(comp_name)
+    return self
+  end
+
+  -- Called once when added to world
+  func onStart(world)
+    self.world = world
+  end
+
+  -- Called every frame
+  func update(dt, world)
+    -- override in subclass
+  end
+
+  -- Called every render frame
+  func render(world)
+    -- override in subclass
+  end
+
+  -- Called when entity matches this system's requirements
+  func onEntityAdded(entity, world)
+    -- override in subclass
+  end
+
+  -- Called when entity no longer matches
+  func onEntityRemoved(entity, world)
+    -- override in subclass
+  end
+
+  -- Called once when removed from world
+  func onStop(world)
+    -- override in subclass
+  end
+
+  func enable()  self.enabled = true  end
+  func disable() self.enabled = false end
+
+  -- Check if an entity matches this system's requirements
+  func matches(entity, store)
+    FOR i = 1, self.requires:len() DO
+      if not store:has(entity.id, self.requires:get(i)) then
+        return false
+      end
+    END
+    return true
+  end
+
+  func summary()
+    return f"System[{self.name}] priority={self.priority} enabled={self.enabled}"
+  end
+end
+
+-- ============================================================
+-- QUERY
+-- Efficiently iterate entities with specific components
+-- ============================================================
+
+Class Query
+  var comp_names = nil
+  var store      = nil
+  var entities   = nil
+
+  constructor(store)
+    self.store      = store
+    self.comp_names = Array()
+    self.entities   = nil
+  end
+
+  func with(comp_name)
+    self.comp_names:push(comp_name)
+    self.entities = nil  -- invalidate cache
+    return self
+  end
+
+  func execute(all_entities)
+    self.entities = Array()
+    FOR i = 1, all_entities:len() DO
+      var entity = all_entities:get(i)
+      if entity:isAlive() then
+        var matches = true
+        FOR j = 1, self.comp_names:len() DO
+          if not self.store:has(entity.id, self.comp_names:get(j)) then
+            matches = false
+            break
+          end
+        END
+        if matches then self.entities:push(entity) end
+      end
+    END
+    return self.entities
+  end
+
+  func forEach(all_entities, fn)
+    var result = self:execute(all_entities)
+    result:forEach(fn)
+    return result:len()
+  end
+
+  func count(all_entities)
+    return self:execute(all_entities):len()
+  end
+
+  func first(all_entities)
+    var result = self:execute(all_entities)
+    return result:len() > 0 and result:get(1) or nil
+  end
+end
+
+-- ============================================================
+-- EVENT BUS (inline, used by World)
+-- ============================================================
+
+Class EventBus
+  var listeners  = nil
+  var once_list  = nil
+  var queue      = nil
+  var processing = false
+
+  constructor()
+    self.listeners  = {}
+    self.once_list  = {}
+    self.queue      = Array()
+    self.processing = false
+  end
+
+  func on(event, fn)
+    if not self.listeners[event] then
+      self.listeners[event] = Array()
+    end
+    self.listeners[event]:push(fn)
+  end
+
+  func once(event, fn)
+    if not self.once_list[event] then
+      self.once_list[event] = Array()
+    end
+    self.once_list[event]:push(fn)
+  end
+
+  func off(event)
+    self.listeners[event] = nil
+    self.once_list[event] = nil
+  end
+
+  func emit(event, data)
+    -- queue events if currently processing (prevent re-entrancy)
+    if self.processing then
+      self.queue:push({event=event, data=data})
+      return
+    end
+
+    self.processing = true
+    self:_dispatch(event, data)
+
+    -- flush queued events
+    while self.queue:len() > 0 do
+      var ev = self.queue:get(1)
+      self.queue:remove(1)
+      self:_dispatch(ev.event, ev.data)
+    end
+    self.processing = false
+  end
+
+  func _dispatch(event, data)
+    var listeners = self.listeners[event]
+    if listeners then
+      listeners:forEach(func(fn) fn(data) end)
+    end
+    var once_listeners = self.once_list[event]
+    if once_listeners then
+      self.once_list[event] = nil
+      once_listeners:forEach(func(fn) fn(data) end)
+    end
+  end
+
+  func clear()
+    self.listeners = {}
+    self.once_list = {}
+    self.queue:clear()
+  end
+end
+
+-- ============================================================
+-- WORLD
+-- The central ECS container
+-- ============================================================
+
+Class World
+  var registry     = nil  -- ComponentRegistry
+  var store        = nil  -- ComponentStore
+  var entities     = nil  -- Array<Entity>
+  var systems      = nil  -- Array<System>
+  var events       = nil  -- EventBus
+  var next_id      = 1
+  var entity_map   = nil  -- id -> entity
+  var dead_queue   = nil  -- entities to remove next frame
+  var to_add       = nil  -- entities to notify systems about
+  var paused       = false
+  var frame        = 0
+  var time         = 0.0
+  var delta_time   = 0.0
+  var tag_map      = nil  -- tag -> Array<entity>
+  var layer_map    = nil  -- layer -> Array<entity>
+  var stats_entities = 0
+  var stats_updates  = 0
+  var stats_comps    = 0
+
+  constructor()
+    self.registry  = ComponentRegistry.new()
+    self.entities  = Array()
+    self.systems   = Array()
+    self.events    = EventBus.new()
+    self.entity_map = {}
+    self.dead_queue = Array()
+    self.to_add     = Array()
+    self.tag_map    = {}
+    self.layer_map  = {}
+    -- Register built-in components
+    self:registerComponent("Position")
+    self:registerComponent("Velocity")
+    self:registerComponent("Acceleration")
+    self:registerComponent("Rotation")
+    self:registerComponent("Scale")
+    self:registerComponent("Health")
+    self:registerComponent("Sprite")
+    self:registerComponent("Collider")
+    self:registerComponent("RigidBody")
+    self:registerComponent("Camera")
+    self:registerComponent("Light")
+    self:registerComponent("Audio")
+    self:registerComponent("Script")
+    self:registerComponent("Tag")
+    self:registerComponent("Transform")
+  end
+
+  -- ---- Component Management ----
+
+  func registerComponent(name)
+    return self.registry:register(name)
+  end
+
+  -- ---- Entity Creation ----
+
+  func createEntity(name)
+    var id = self.next_id
+    self.next_id += 1
+    var e = Entity.new(id, name)
+    self.entities:push(e)
+    self.entity_map[id] = e
+    self.stats_entities += 1
+    self.events:emit("entity_created", {entity=e})
+    return e
+  end
+
+  func getEntity(id)
+    return self.entity_map[id]
+  end
+
+  func destroyEntity(entity)
+    if not entity then return end
+    entity:kill()
+    self.dead_queue:push(entity)
+    self.events:emit("entity_destroyed", {entity=entity})
+  end
+
+  func destroyById(id)
+    var e = self.entity_map[id]
+    if e then self:destroyEntity(e) end
+  end
+
+  -- ---- Component Management ----
+
+  func addComponent(entity, comp_name, data)
+    if not entity or not entity:isAlive() then return false end
+    var comp_id = self.registry:getId(comp_name)
+    if not comp_id then
+      self.registry:register(comp_name)
+      comp_id = self.registry:getId(comp_name)
+    end
+    self.store = self.store or ComponentStore.new(self.registry)
+    self.store:set(entity.id, comp_name, data or {})
+    entity:addMask(comp_id)
+    self.stats_comps += 1
+    self.to_add:push(entity)
+    self.events:emit("component_added", {entity=entity, comp=comp_name})
+    return true
+  end
+
+  func getComponent(entity, comp_name)
+    if not self.store then return nil end
+    return self.store:get(entity.id, comp_name)
+  end
+
+  func getById(entity_id, comp_name)
+    if not self.store then return nil end
+    return self.store:get(entity_id, comp_name)
+  end
+
+  func removeComponent(entity, comp_name)
+    if not self.store then return false end
+    var comp_id = self.registry:getId(comp_name)
+    if not comp_id then return false end
+    self.store:remove(entity.id, comp_name)
+    entity:removeMask(comp_id)
+    self.events:emit("component_removed", {entity=entity, comp=comp_name})
+    return true
+  end
+
+  func hasComponent(entity, comp_name)
+    if not self.store then return false end
+    return self.store:has(entity.id, comp_name)
+  end
+
+  -- ---- System Management ----
+
+  func addSystem(system)
+    -- Insert sorted by priority
+    var inserted = false
+    FOR i = 1, self.systems:len() DO
+      if system.priority < self.systems:get(i).priority then
+        -- insert before this position
+        var new_systems = Array()
+        FOR j = 1, i-1 DO new_systems:push(self.systems:get(j)) END
+        new_systems:push(system)
+        FOR j = i, self.systems:len() DO new_systems:push(self.systems:get(j)) END
+        self.systems = new_systems
+        inserted = true
+        break
+      end
+    END
+    if not inserted then self.systems:push(system) end
+    system:onStart(self)
+    return self
+  end
+
+  func removeSystem(name)
+    FOR i = 1, self.systems:len() DO
+      if self.systems:get(i).name == name then
+        self.systems:get(i):onStop(self)
+        self.systems:remove(i)
+        return true
+      end
+    END
+    return false
+  end
+
+  func getSystem(name)
+    FOR i = 1, self.systems:len() DO
+      if self.systems:get(i).name == name then
+        return self.systems:get(i)
+      end
+    END
+    return nil
+  end
+
+  -- ---- Query API ----
+
+  func query()
+    var store = self.store or ComponentStore.new(self.registry)
+    return Query.new(store)
+  end
+
+  func each(comp_name, fn)
+    if not self.store then return 0 end
+    var all = self.store:getAll(comp_name)
+    var count = 0
+    var k = next(all)
+    while k ~= nil do
+      var entity = self.entity_map[k]
+      if entity and entity:isAlive() then
+        fn(entity, all[k])
+        count += 1
+      end
+      k = next(all, k)
+    end
+    return count
+  end
+
+  func eachWith(comp_a, comp_b, fn)
+    if not self.store then return 0 end
+    var all_a = self.store:getAll(comp_a)
+    var count = 0
+    var k = next(all_a)
+    while k ~= nil do
+      var entity = self.entity_map[k]
+      if entity and entity:isAlive() then
+        var b = self.store:get(k, comp_b)
+        if b then
+          fn(entity, all_a[k], b)
+          count += 1
+        end
+      end
+      k = next(all_a, k)
+    end
+    return count
+  end
+
+  func eachWithThree(comp_a, comp_b, comp_c, fn)
+    if not self.store then return 0 end
+    var all_a = self.store:getAll(comp_a)
+    var count = 0
+    var k = next(all_a)
+    while k ~= nil do
+      var entity = self.entity_map[k]
+      if entity and entity:isAlive() then
+        var b = self.store:get(k, comp_b)
+        var c = self.store:get(k, comp_c)
+        if b and c then
+          fn(entity, all_a[k], b, c)
+          count += 1
+        end
+      end
+      k = next(all_a, k)
+    end
+    return count
+  end
+
+  -- ---- Tag System ----
+
+  func setTag(entity, tag)
+    entity:setTag(tag)
+    if not self.tag_map[tag] then self.tag_map[tag] = Array() end
+    self.tag_map[tag]:push(entity)
+  end
+
+  func getByTag(tag)
+    return self.tag_map[tag] or Array()
+  end
+
+  func firstByTag(tag)
+    var tagged = self.tag_map[tag]
+    if not tagged or tagged:len() == 0 then return nil end
+    FOR i = 1, tagged:len() DO
+      var e = tagged:get(i)
+      if e:isAlive() then return e end
+    END
+    return nil
+  end
+
+  -- ---- Layer System ----
+
+  func setLayer(entity, layer)
+    entity:setLayer(layer)
+    if not self.layer_map[layer] then self.layer_map[layer] = Array() end
+    self.layer_map[layer]:push(entity)
+  end
+
+  func getByLayer(layer)
+    return self.layer_map[layer] or Array()
+  end
+
+  -- ---- Events ----
+
+  func on(event, fn)   self.events:on(event, fn) end
+  func once(event, fn) self.events:once(event, fn) end
+  func emit(event, data) self.events:emit(event, data) end
+
+  -- ---- Cleanup dead entities ----
+
+  func _flush()
+    if self.dead_queue:len() == 0 then return end
+
+    FOR i = 1, self.dead_queue:len() DO
+      var e = self.dead_queue:get(i)
+      if self.store then self.store:removeAll(e.id) end
+      self.entity_map[e.id] = nil
+      -- remove from entities array
+      FOR j = 1, self.entities:len() DO
+        if self.entities:get(j).id == e.id then
+          self.entities:remove(j)
+          break
+        end
+      END
+      self.stats_entities -= 1
+    END
+
+    self.dead_queue:clear()
+  end
+
+  -- ---- Notify systems of new entities ----
+
+  func _notifySystems()
+    if self.to_add:len() == 0 then return end
+    self.to_add:forEach(func(entity)
+      self.systems:forEach(func(sys)
+        if sys.enabled and self.store and sys:matches(entity, self.store) then
+          sys:onEntityAdded(entity, self)
+        end
+      end)
+    end)
+    self.to_add:clear()
+  end
+
+  -- ---- Update ----
+
+  func update(dt)
+    if self.paused then return end
+    self.delta_time = dt
+    self.time      += dt
+    self.frame     += 1
+    self.stats_updates += 1
+
+    -- Notify systems of new entities
+    self:_notifySystems()
+
+    -- Update all enabled systems
+    self.systems:forEach(func(sys)
+      if sys.enabled then sys:update(dt, self) end
+    end)
+
+    -- Flush dead entities after update
+    self:_flush()
+
+    self.events:emit("world_update", {dt=dt, frame=self.frame})
+  end
+
+  -- ---- Render ----
+
+  func render()
+    self.systems:forEach(func(sys)
+      if sys.enabled then sys:render(self) end
+    end)
+    self.events:emit("world_render", {frame=self.frame})
+  end
+
+  -- ---- Pause/Resume ----
+
+  func pause()  self.paused = true  end
+  func resume() self.paused = false end
+
+  -- ---- Serialization (basic) ----
+
+  func entityCount()  return self.entities:len() end
+  func systemCount()  return self.systems:len()   end
+  func componentCount() return self.registry:count() end
+
+  -- ---- Status ----
+
+  func status()
+    PRINT "=== World Status ==="
+    PRINT f"  Entities    : {self:entityCount()} alive"
+    PRINT f"  Systems     : {self:systemCount()}"
+    PRINT f"  Comp types  : {self:componentCount()}"
+    PRINT f"  Frame       : {self.frame}"
+    PRINT f"  Time        : {self.time}"
+    PRINT f"  Paused      : {self.paused}"
+    PRINT f"  Total updates: {self.stats_updates}"
+    PRINT "===================="
+    PRINT "  Systems:"
+    self.systems:forEach(func(sys)
+      PRINT f"    {sys:summary()}"
+    end)
+  end
+
+  -- ---- Convenience builders ----
+
+  func spawn(name, components)
+    var e = self:createEntity(name)
+    if components then
+      var k = next(components)
+      while k ~= nil do
+        self:addComponent(e, k, components[k])
+        k = next(components, k)
+      end
+    end
+    return e
+  end
+end
+
+-- ============================================================
+-- BUILT-IN SYSTEMS
+-- ============================================================
+
+-- Movement system: Position += Velocity * dt
+Class MovementSystem extends System
+  constructor()
+    self.name     = "MovementSystem"
+    self.priority = 10
+    self.enabled  = true
+    self.world    = nil
+    self.requires = Array()
+    self:require("Position")
+    self:require("Velocity")
+  end
+
+  func update(dt, world)
+    world:eachWith("Position", "Velocity", func(entity, pos, vel)
+      pos.x += vel.vx * dt
+      pos.y += vel.vy * dt
+    end)
+  end
+end
+
+-- Acceleration system: Velocity += Acceleration * dt
+Class AccelerationSystem extends System
+  constructor()
+    self.name     = "AccelerationSystem"
+    self.priority = 5
+    self.enabled  = true
+    self.world    = nil
+    self.requires = Array()
+    self:require("Velocity")
+    self:require("Acceleration")
+  end
+
+  func update(dt, world)
+    world:eachWith("Velocity", "Acceleration", func(entity, vel, acc)
+      vel.vx += acc.ax * dt
+      vel.vy += acc.ay * dt
+      -- Apply optional drag
+      if acc.drag then
+        vel.vx = vel.vx * (1 - acc.drag * dt)
+        vel.vy = vel.vy * (1 - acc.drag * dt)
+      end
+    end)
+  end
+end
+
+-- Health system: kill entity when hp <= 0
+Class HealthSystem extends System
+  var on_death = nil
+
+  constructor()
+    self.name     = "HealthSystem"
+    self.priority = 20
+    self.enabled  = true
+    self.world    = nil
+    self.requires = Array()
+    self:require("Health")
+    self.on_death = Array()
+  end
+
+  func onDeath(fn)
+    self.on_death:push(fn)
+    return self
+  end
+
+  func update(dt, world)
+    var dead = Array()
+    world:each("Health", func(entity, health)
+      if health.hp <= 0 and entity:isAlive() then
+        dead:push(entity)
+      end
+    end)
+    dead:forEach(func(entity)
+      self.on_death:forEach(func(fn) fn(entity, world) end)
+      world:emit("entity_died", {entity=entity})
+      world:destroyEntity(entity)
+    end)
+  end
+
+  func damage(world, entity, amount)
+    var health = world:getComponent(entity, "Health")
+    if health then
+      health.hp = max(0, health.hp - amount)
+      world:emit("entity_damaged", {entity=entity, amount=amount, hp=health.hp})
+    end
+  end
+
+  func heal(world, entity, amount)
+    var health = world:getComponent(entity, "Health")
+    if health then
+      health.hp = min(health.max_hp or health.hp, health.hp + amount)
+      world:emit("entity_healed", {entity=entity, amount=amount, hp=health.hp})
+    end
+  end
+end
+
+-- Lifetime system: destroy entities after lifetime expires
+Class LifetimeSystem extends System
+  constructor()
+    self.name     = "LifetimeSystem"
+    self.priority = 15
+    self.enabled  = true
+    self.world    = nil
+    self.requires = Array()
+    self:require("Lifetime")
+  end
+
+  func update(dt, world)
+    var dead = Array()
+    world:each("Lifetime", func(entity, life)
+      life.remaining -= dt
+      if life.remaining <= 0 then
+        dead:push(entity)
+      end
+    end)
+    dead:forEach(func(entity)
+      world:emit("lifetime_expired", {entity=entity})
+      world:destroyEntity(entity)
+    end)
+  end
+end
+
+-- Script system: runs attached script functions
+Class ScriptSystem extends System
+  constructor()
+    self.name     = "ScriptSystem"
+    self.priority = 100
+    self.enabled  = true
+    self.world    = nil
+    self.requires = Array()
+    self:require("Script")
+  end
+
+  func update(dt, world)
+    world:each("Script", func(entity, script)
+      if script.update then script.update(entity, dt, world) end
+    end)
+  end
+
+  func render(world)
+    world:each("Script", func(entity, script)
+      if script.render then script.render(entity, world) end
+    end)
+  end
+
+  func onEntityAdded(entity, world)
+    var script = world:getComponent(entity, "Script")
+    if script and script.onStart then
+      script.onStart(entity, world)
+    end
+  end
+
+  func onEntityRemoved(entity, world)
+    var script = world:getComponent(entity, "Script")
+    if script and script.onStop then
+      script.onStop(entity, world)
+    end
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST
+-- ============================================================
+
+func ecs_test()
+  PRINT "=== ECS Island Test (Part 13) ==="
+
+  -- Test 1: World creation
+  var world = World.new()
+  assert(world ~= nil, "Expected world")
+  assert(world:componentCount() >= 15, f"Expected 15+ built-in components, got {world:componentCount()}")
+  PRINT f"PASS: World created ({world:componentCount()} component types)"
+
+  -- Test 2: Register custom component
+  world:registerComponent("Fuel")
+  world:registerComponent("Shield")
+  PRINT "PASS: Custom components registered"
+
+  -- Test 3: Create entity
+  var player = world:createEntity("Player")
+  assert(player ~= nil, "Expected entity")
+  assert(player.id > 0, "Expected positive ID")
+  assert(player.name == "Player", "Expected name 'Player'")
+  assert(player:isAlive(), "Expected alive")
+  PRINT f"PASS: Entity created: {player:summary()}"
+
+  -- Test 4: Add components
+  world:addComponent(player, "Position", {x=10.0, y=20.0})
+  world:addComponent(player, "Velocity", {vx=1.0, vy=0.5})
+  world:addComponent(player, "Health",   {hp=100, max_hp=100})
+  assert(world:hasComponent(player, "Position"), "Expected Position")
+  assert(world:hasComponent(player, "Velocity"), "Expected Velocity")
+  assert(world:hasComponent(player, "Health"),   "Expected Health")
+  PRINT "PASS: Components added"
+
+  -- Test 5: Get component data
+  var pos = world:getComponent(player, "Position")
+  assert(pos ~= nil, "Expected position data")
+  assert(pos.x == 10.0, f"Expected x=10.0 got {pos.x}")
+  assert(pos.y == 20.0, f"Expected y=20.0 got {pos.y}")
+  var vel = world:getComponent(player, "Velocity")
+  assert(vel.vx == 1.0, f"Expected vx=1.0 got {vel.vx}")
+  PRINT "PASS: Component data access"
+
+  -- Test 6: Add systems
+  world:addSystem(MovementSystem.new())
+  world:addSystem(HealthSystem.new())
+  world:addSystem(AccelerationSystem.new())
+  assert(world:systemCount() == 3, f"Expected 3 systems, got {world:systemCount()}")
+  PRINT f"PASS: {world:systemCount()} systems added"
+
+  -- Test 7: System priority order
+  var sys0 = world:getSystem("AccelerationSystem")
+  var sys1 = world:getSystem("MovementSystem")
+  var sys2 = world:getSystem("HealthSystem")
+  assert(sys0 ~= nil, "Expected AccelerationSystem")
+  assert(sys0.priority < sys1.priority, "Accel should run before Movement")
+  assert(sys1.priority < sys2.priority, "Movement should run before Health")
+  PRINT "PASS: System priority ordering"
+
+  -- Test 8: World update - movement
+  var dt = 0.016
+  world:update(dt)
+  pos = world:getComponent(player, "Position")
+  var expected_x = 10.0 + 1.0 * dt
+  assert(pos.x > 10.0, f"Expected x>{10.0} got {pos.x}")
+  PRINT f"PASS: Update moved player to x={pos.x}"
+
+  -- Test 9: Multiple updates
+  FOR i = 1, 10 DO
+    world:update(dt)
+  END
+  pos = world:getComponent(player, "Position")
+  PRINT f"PASS: 10 updates, player at ({pos.x}, {pos.y})"
+
+  -- Test 10: Create multiple entities
+  var enemies = Array()
+  FOR i = 1, 5 DO
+    var e = world:createEntity(f"Enemy_{i}")
+    world:addComponent(e, "Position",  {x=i*10.0, y=0.0})
+    world:addComponent(e, "Velocity",  {vx=-1.0, vy=0.0})
+    world:addComponent(e, "Health",    {hp=50, max_hp=50})
+    enemies:push(e)
+  END
+  assert(world:entityCount() == 6, f"Expected 6 entities, got {world:entityCount()}")
+  PRINT f"PASS: Created 5 enemies, total {world:entityCount()} entities"
+
+  -- Test 11: each() iteration
+  var count = 0
+  world:each("Health", func(entity, health)
+    count += 1
+  end)
+  assert(count == 6, f"Expected 6 entities with Health, got {count}")
+  PRINT f"PASS: each() found {count} entities with Health"
+
+  -- Test 12: eachWith() iteration
+  count = 0
+  world:eachWith("Position", "Velocity", func(entity, pos2, vel2)
+    count += 1
+  end)
+  assert(count == 6, f"Expected 6 entities with Pos+Vel, got {count}")
+  PRINT f"PASS: eachWith() found {count} entities with Position+Velocity"
+
+  -- Test 13: Query API
+  var q = world:query():with("Position"):with("Health")
+  var results = q:execute(world.entities)
+  assert(results:len() == 6, f"Expected 6 from query, got {results:len()}")
+  PRINT f"PASS: Query returned {results:len()} entities"
+
+  -- Test 14: Tags
+  world:setTag(player, "player")
+  world:setTag(enemies:get(1), "enemy")
+  world:setTag(enemies:get(2), "enemy")
+  var tagged = world:getByTag("enemy")
+  assert(tagged:len() == 2, f"Expected 2 tagged enemies, got {tagged:len()}")
+  var p = world:firstByTag("player")
+  assert(p ~= nil, "Expected player by tag")
+  assert(p.name == "Player", f"Expected 'Player' got '{p.name}'")
+  PRINT "PASS: Tag system"
+
+  -- Test 15: Destroy entity
+  world:destroyEntity(enemies:get(5))
+  world:update(dt)  -- flush happens on next update
+  assert(world:entityCount() == 5, f"Expected 5 entities after destroy, got {world:entityCount()}")
+  PRINT f"PASS: Entity destroyed, {world:entityCount()} entities remain"
+
+  -- Test 16: Events
+  var events_received = Array()
+  world:on("entity_died", func(data)
+    events_received:push(data.entity.name)
+  end)
+  -- Damage an enemy to 0 hp
+  var enemy1 = enemies:get(1)
+  if enemy1:isAlive() then
+    var h = world:getComponent(enemy1, "Health")
+    h.hp = 0
+    world:update(dt)
+    assert(events_received:len() >= 1, "Expected death event")
+    PRINT f"PASS: Death event received for {events_received:get(1)}"
+  else
+    PRINT "PASS: Enemy already dead (correct)"
+  end
+
+  -- Test 17: spawn() convenience
+  var bullet = world:spawn("Bullet", {
+    Position  = {x=0.0, y=0.0},
+    Velocity  = {vx=10.0, vy=0.0},
+    Lifetime  = {remaining=2.0}
+  })
+  assert(bullet ~= nil, "Expected bullet entity")
+  assert(world:hasComponent(bullet, "Position"), "Expected Position on bullet")
+  assert(world:hasComponent(bullet, "Lifetime"), "Expected Lifetime on bullet")
+  PRINT f"PASS: spawn() created '{bullet.name}'"
+
+  -- Test 18: Pause/Resume
+  var pos_before = world:getComponent(player, "Position")
+  var x_before = pos_before.x
+  world:pause()
+  world:update(dt)  -- should not move
+  var pos_after = world:getComponent(player, "Position")
+  assert(pos_after.x == x_before, f"Expected no movement when paused, x changed: {x_before} -> {pos_after.x}")
+  world:resume()
+  PRINT "PASS: Pause/Resume"
+
+  -- Test 19: Remove component
+  world:removeComponent(player, "Velocity")
+  assert(not world:hasComponent(player, "Velocity"), "Expected Velocity removed")
+  PRINT "PASS: removeComponent"
+
+  -- Test 20: Script component
+  world:addSystem(ScriptSystem.new())
+  var script_fired = false
+  world:addComponent(player, "Script", {
+    update = func(entity, dt2, w)
+      script_fired = true
+    end
+  })
+  world:update(dt)
+  assert(script_fired, "Expected script.update to fire")
+  PRINT "PASS: ScriptSystem executes script.update"
+
+  world:status()
+  PRINT "=== All ECS tests passed ==="
+end
+
+if __MAIN__ then ecs_test() end

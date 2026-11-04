@@ -1,0 +1,436 @@
+-- math/quaternion.lpp
+-- Lua++ Quaternion Library — 3D rotation math
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random
+-- * No pow,atan,atan2,log,exp,tan,asin,acos,fmod
+--
+-- Self-contained by design (no cross-file `require` of math/vector.lpp)
+-- to match this stdlib's existing convention of every file being
+-- independently runnable/testable; 3D vectors here are plain
+-- {x=,y=,z=} tables rather than math/vector.lpp's Vec3 class.
+--
+-- Since acos/asin aren't in the available math surface, this file
+-- provides its own fast polynomial approximations (q_facos/q_fasin,
+-- max error ~6.8e-5 radians — the same technique classic game engines
+-- use, e.g. Quake III's fast acos) so that real spherical
+-- interpolation (slerp) is possible, not just its normalized-lerp
+-- (nlerp) substitute. Both slerp and nlerp are provided; nlerp is
+-- cheaper and the more common real-time choice, slerp is exact.
+--
+-- Classes:
+--   Quaternion -- unit/non-unit quaternion (x, y, z, w) for 3D rotation
+
+-- ============================================================
+-- CONSTANTS & SCALAR HELPERS
+-- ============================================================
+
+var Q_PI      = 3.14159265358979
+var Q_HALF_PI = 1.5707963267949
+var Q_EPSILON = 0.000001
+
+func q_clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+-- Fast acos approximation, valid for x in [-1, 1], max error ~6.8e-5
+-- radians. Standard technique (see e.g. the "Handbook of Mathematical
+-- Functions" rational approximation, as used in Quake III's
+-- fast-inverse-trig code): mirror negative inputs, then apply a
+-- cubic-in-sqrt polynomial fit on [0, 1].
+func q_facos(x)
+    var xc = q_clamp(x, -1.0, 1.0)
+    var negate = false
+    var xv = xc
+    if xv < 0 then
+        negate = true
+        xv = -xv
+    end
+    var root = sqrt(1.0 - xv)
+    var poly = 1.5707288 + xv * (-0.2121144 + xv * (0.0742610 + xv * (-0.0187293)))
+    var result = root * poly
+    if negate then
+        return Q_PI - result
+    end
+    return result
+end
+
+-- Fast asin approximation, derived from q_facos via the identity
+-- asin(x) = pi/2 - acos(x).
+func q_fasin(x)
+    return Q_HALF_PI - q_facos(x)
+end
+
+func q_lerpScalar(a, b, t)
+    return a + (b - a) * t
+end
+
+-- ============================================================
+-- QUATERNION
+-- ============================================================
+
+Class Quaternion
+    var x = 0.0
+    var y = 0.0
+    var z = 0.0
+    var w = 1.0
+
+    constructor(x, y, z, w)
+        self.x = x ?? 0.0
+        self.y = y ?? 0.0
+        self.z = z ?? 0.0
+        self.w = w ?? 1.0
+    end
+
+    static func identity()
+        return Quaternion(0.0, 0.0, 0.0, 1.0)
+    end
+
+    -- axis: a {x=,y=,z=} table (should be unit-length; not
+    -- re-normalized here for performance -- callers with a
+    -- non-unit axis should normalize it first).
+    -- angleRad: rotation angle in radians, right-handed about `axis`.
+    static func fromAxisAngle(axis, angleRad)
+        var half = angleRad * 0.5
+        var s = sin(half)
+        var c = cos(half)
+        return Quaternion(axis.x * s, axis.y * s, axis.z * s, c)
+    end
+
+    -- Standard yaw(Y)-pitch(X)-roll(Z) Tait-Bryan intrinsic rotation,
+    -- all args in radians. Composition order: yaw * pitch * roll.
+    static func fromEuler(pitchX, yawY, rollZ)
+        var hp = pitchX * 0.5
+        var hy = yawY * 0.5
+        var hr = rollZ * 0.5
+
+        var sp = sin(hp)
+        var cp = cos(hp)
+        var sy = sin(hy)
+        var cy = cos(hy)
+        var sr = sin(hr)
+        var cr = cos(hr)
+
+        return Quaternion(
+            sp * cy * cr - cp * sy * sr,
+            cp * sy * cr + sp * cy * sr,
+            cp * cy * sr - sp * sy * cr,
+            cp * cy * cr + sp * sy * sr
+        )
+    end
+
+    func lengthSq()
+        return self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w
+    end
+
+    func length()
+        return sqrt(self:lengthSq())
+    end
+
+    -- Returns a new normalized (unit-length) quaternion; the identity
+    -- quaternion is returned unchanged if `self` is (near-)zero-length
+    -- to avoid a divide-by-zero.
+    func normalized()
+        var len = self:length()
+        if len < Q_EPSILON then
+            return Quaternion.identity()
+        end
+        return Quaternion(self.x / len, self.y / len, self.z / len, self.w / len)
+    end
+
+    func conjugate()
+        return Quaternion(-self.x, -self.y, -self.z, self.w)
+    end
+
+    -- The true multiplicative inverse (== conjugate for a unit
+    -- quaternion, but this also handles non-unit ones correctly).
+    func inverse()
+        var lsq = self:lengthSq()
+        if lsq < Q_EPSILON then
+            return Quaternion.identity()
+        end
+        var c = self:conjugate()
+        return Quaternion(c.x / lsq, c.y / lsq, c.z / lsq, c.w / lsq)
+    end
+
+    func dot(other)
+        return self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w
+    end
+
+    -- Hamilton product: self * other. NOTE: quaternion multiplication
+    -- is NOT commutative -- self:multiply(other) applies `other`'s
+    -- rotation first, then self's (standard "apply right-to-left"
+    -- convention).
+    func multiply(other)
+        var ax = self.x
+        var ay = self.y
+        var az = self.z
+        var aw = self.w
+        var bx = other.x
+        var by = other.y
+        var bz = other.z
+        var bw = other.w
+
+        return Quaternion(
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz
+        )
+    end
+
+    -- Rotates a plain {x=,y=,z=} vector by this quaternion (assumes
+    -- self is unit-length -- call :normalized() first if unsure) and
+    -- returns a new {x=,y=,z=} table. Implemented via the standard
+    -- v' = v + 2*cross(q.xyz, cross(q.xyz, v) + q.w*v) identity,
+    -- which avoids a full quaternion-multiply-by-conjugate (cheaper
+    -- and no separate Vec3 class needed).
+    func rotateVector(v)
+        var qx = self.x
+        var qy = self.y
+        var qz = self.z
+        var qw = self.w
+
+        -- t = 2 * cross(q.xyz, v)
+        var tx = 2.0 * (qy * v.z - qz * v.y)
+        var ty = 2.0 * (qz * v.x - qx * v.z)
+        var tz = 2.0 * (qx * v.y - qy * v.x)
+
+        -- v' = v + q.w * t + cross(q.xyz, t)
+        var rx = v.x + qw * tx + (qy * tz - qz * ty)
+        var ry = v.y + qw * ty + (qz * tx - qx * tz)
+        var rz = v.z + qw * tz + (qx * ty - qy * tx)
+
+        return {x = rx, y = ry, z = rz}
+    end
+
+    -- Componentwise linear interpolation -- NOT rotation-aware on its
+    -- own (the result generally isn't unit-length); mainly useful as
+    -- a building block for :nlerp().
+    func lerp(other, t)
+        return Quaternion(
+            q_lerpScalar(self.x, other.x, t),
+            q_lerpScalar(self.y, other.y, t),
+            q_lerpScalar(self.z, other.z, t),
+            q_lerpScalar(self.w, other.w, t)
+        )
+    end
+
+    -- Normalized-lerp: cheaper real-time substitute for slerp. Takes
+    -- the shortest path by negating `other` first if the quaternions
+    -- are more than 90 degrees apart (dot < 0), same as :slerp().
+    func nlerp(other, t)
+        var target = other
+        if self:dot(other) < 0 then
+            target = Quaternion(-other.x, -other.y, -other.z, -other.w)
+        end
+        return self:lerp(target, t):normalized()
+    end
+
+    -- True spherical linear interpolation. Falls back to :nlerp()
+    -- when the two quaternions are nearly parallel (sin(theta) too
+    -- close to zero for the divide to be numerically stable) -- the
+    -- interpolated result is visually identical in that regime anyway.
+    func slerp(other, t)
+        var target = other
+        var d = self:dot(other)
+        if d < 0 then
+            d = -d
+            target = Quaternion(-other.x, -other.y, -other.z, -other.w)
+        end
+
+        if d > 0.9995 then
+            return self:nlerp(target, t)
+        end
+
+        var theta0 = q_facos(d)
+        var theta = theta0 * t
+        var sinTheta0 = sin(theta0)
+        var sinTheta = sin(theta)
+
+        var s0 = cos(theta) - d * sinTheta / sinTheta0
+        var s1 = sinTheta / sinTheta0
+
+        return Quaternion(
+            self.x * s0 + target.x * s1,
+            self.y * s0 + target.y * s1,
+            self.z * s0 + target.z * s1,
+            self.w * s0 + target.w * s1
+        ):normalized()
+    end
+
+    -- Extracts approximate pitch(X)/yaw(Y)/roll(Z) Euler angles in
+    -- radians, as a {x=pitch, y=yaw, z=roll} table (matches the
+    -- multi-return-via-table convention). Uses the fast asin/acos
+    -- approximations above, so expect ~1e-4 radian error -- fine for
+    -- display/debug purposes, not for tight numerical round-tripping.
+    func toEulerAngles()
+        var sinp = 2.0 * (self.w * self.x + self.y * self.z)
+        var cosp = 1.0 - 2.0 * (self.x * self.x + self.y * self.y)
+        var pitch = 0.0
+        if abs(cosp) < Q_EPSILON and abs(sinp) < Q_EPSILON then
+            pitch = 0.0
+        else
+            pitch = q_fasin(q_clamp(sinp / sqrt(sinp * sinp + cosp * cosp), -1.0, 1.0))
+            if cosp < 0 then
+                if sinp >= 0 then pitch = Q_PI - pitch else pitch = -Q_PI - pitch end
+            end
+        end
+
+        var siny = 2.0 * (self.w * self.y - self.z * self.x)
+        var yaw = q_fasin(q_clamp(siny, -1.0, 1.0))
+
+        var sinr = 2.0 * (self.w * self.z + self.x * self.y)
+        var cosr = 1.0 - 2.0 * (self.y * self.y + self.z * self.z)
+        var roll = 0.0
+        if abs(cosr) < Q_EPSILON and abs(sinr) < Q_EPSILON then
+            roll = 0.0
+        else
+            roll = q_fasin(q_clamp(sinr / sqrt(sinr * sinr + cosr * cosr), -1.0, 1.0))
+            if cosr < 0 then
+                if sinr >= 0 then roll = Q_PI - roll else roll = -Q_PI - roll end
+            end
+        end
+
+        return {x = pitch, y = yaw, z = roll}
+    end
+
+    func toString()
+        return f"Quat({self.x}, {self.y}, {self.z}, {self.w})"
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func q_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func q_approx(a, b)
+    return abs(a - b) < 0.01
+end
+
+func q_run_tests()
+    PRINT "=== math/quaternion.lpp self-tests ==="
+
+    -- Test 1: identity quaternion components
+    var id = Quaternion.identity()
+    q_check("identity is (0,0,0,1)",
+        id.x == 0.0 and id.y == 0.0 and id.z == 0.0 and id.w == 1.0)
+
+    -- Test 2: identity rotates a vector to itself
+    var v1 = {x = 1.0, y = 2.0, z = 3.0}
+    var rv1 = id:rotateVector(v1)
+    q_check("identity rotation leaves vector unchanged",
+        q_approx(rv1.x, 1.0) and q_approx(rv1.y, 2.0) and q_approx(rv1.z, 3.0))
+
+    -- Test 3: 90-degree rotation about Y maps +X to -Z
+    var qy90 = Quaternion.fromAxisAngle({x=0.0, y=1.0, z=0.0}, Q_HALF_PI)
+    var rotX = qy90:rotateVector({x=1.0, y=0.0, z=0.0})
+    q_check("90deg Y rotation maps +X toward -Z",
+        q_approx(rotX.x, 0.0) and q_approx(rotX.z, -1.0))
+
+    -- Test 4: fromAxisAngle produces a unit quaternion for a unit axis
+    var qa = Quaternion.fromAxisAngle({x=0.0, y=0.0, z=1.0}, 0.7)
+    q_check("fromAxisAngle with unit axis yields unit quaternion",
+        q_approx(qa:length(), 1.0))
+
+    -- Test 5: two 90-degree rotations about the same axis compose to 180
+    var q90 = Quaternion.fromAxisAngle({x=0.0, y=1.0, z=0.0}, Q_HALF_PI)
+    var q180 = q90:multiply(q90)
+    var rotComposed = q180:rotateVector({x=1.0, y=0.0, z=0.0})
+    q_check("two 90deg rotations compose to a 180deg rotation",
+        q_approx(rotComposed.x, -1.0) and q_approx(rotComposed.z, 0.0))
+
+    -- Test 6: q * q.inverse() == identity
+    var qArb = Quaternion.fromAxisAngle({x=0.267, y=0.535, z=0.802}, 1.1)
+    var qInv = qArb:inverse()
+    var qProd = qArb:multiply(qInv)
+    q_check("q * q.inverse() is the identity quaternion",
+        q_approx(qProd.x, 0.0) and q_approx(qProd.y, 0.0) and
+        q_approx(qProd.z, 0.0) and q_approx(qProd.w, 1.0))
+
+    -- Test 7: conjugate matches inverse for a unit quaternion
+    var qUnit = Quaternion.fromAxisAngle({x=0.0, y=0.0, z=1.0}, 0.4)
+    var conj = qUnit:conjugate()
+    var invv = qUnit:inverse()
+    q_check("conjugate == inverse for a unit quaternion",
+        q_approx(conj.x, invv.x) and q_approx(conj.w, invv.w))
+
+    -- Test 8: dot product of a quaternion with itself equals lengthSq
+    var qd = Quaternion(0.1, 0.2, 0.3, 0.9)
+    q_check("dot(q, q) equals lengthSq()",
+        q_approx(qd:dot(qd), qd:lengthSq()))
+
+    -- Test 9: normalized() always yields unit length
+    var qn = Quaternion(3.0, 4.0, 0.0, 0.0):normalized()
+    q_check("normalized() yields unit length", q_approx(qn:length(), 1.0))
+
+    -- Test 10: nlerp(t=0) returns (approximately) the start quaternion
+    var qA = Quaternion.identity()
+    var qB = Quaternion.fromAxisAngle({x=0.0, y=1.0, z=0.0}, 1.0)
+    var qNlerp0 = qA:nlerp(qB, 0.0)
+    q_check("nlerp at t=0 returns the start orientation",
+        q_approx(qNlerp0.x, qA.x) and q_approx(qNlerp0.w, qA.w))
+
+    -- Test 11: nlerp result is always unit length regardless of t
+    var qNlerpMid = qA:nlerp(qB, 0.5)
+    q_check("nlerp stays unit length", q_approx(qNlerpMid:length(), 1.0))
+
+    -- Test 12: slerp(t=0)/slerp(t=1) match the endpoints
+    var qS0 = qA:slerp(qB, 0.0)
+    var qS1 = qA:slerp(qB, 1.0)
+    q_check("slerp at t=0 and t=1 matches both endpoints",
+        q_approx(qS0.w, qA.w) and q_approx(qS1.x, qB.x) and q_approx(qS1.w, qB.w))
+
+    -- Test 13: slerp stays unit length across the interpolation
+    var slerpOk = true
+    var t = 0.0
+    WHILE t <= 1.0 DO
+        var qs = qA:slerp(qB, t)
+        if not q_approx(qs:length(), 1.0) then slerpOk = false end
+        t += 0.1
+    END
+    q_check("slerp stays unit length across t in [0,1]", slerpOk)
+
+    -- Test 14: fast acos approximation accuracy at known reference points
+    q_check("q_facos(1) ~= 0", q_approx(q_facos(1.0), 0.0))
+    q_check("q_facos(0) ~= pi/2", q_approx(q_facos(0.0), Q_HALF_PI))
+    q_check("q_facos(-1) ~= pi", q_approx(q_facos(-1.0), Q_PI))
+
+    -- Test 15: fast asin approximation accuracy at known reference points
+    q_check("q_fasin(0) ~= 0", q_approx(q_fasin(0.0), 0.0))
+    q_check("q_fasin(1) ~= pi/2", q_approx(q_fasin(1.0), Q_HALF_PI))
+    q_check("q_fasin(-1) ~= -pi/2", q_approx(q_fasin(-1.0), -Q_HALF_PI))
+
+    -- Test 16: fromEuler round-trips (approximately) through toEulerAngles
+    -- for a modest, non-gimbal-locked rotation
+    var qEuler = Quaternion.fromEuler(0.3, 0.5, 0.2)
+    var backEuler = qEuler:toEulerAngles()
+    q_check("fromEuler -> toEulerAngles approximately round-trips",
+        q_approx(backEuler.x, 0.3) and q_approx(backEuler.y, 0.5) and
+        q_approx(backEuler.z, 0.2))
+
+    -- Test 17: multiply is not commutative in general
+    var qm1 = Quaternion.fromAxisAngle({x=1.0, y=0.0, z=0.0}, 0.8)
+    var qm2 = Quaternion.fromAxisAngle({x=0.0, y=1.0, z=0.0}, 0.6)
+    var prodAB = qm1:multiply(qm2)
+    var prodBA = qm2:multiply(qm1)
+    q_check("quaternion multiplication is non-commutative in general",
+        not (q_approx(prodAB.x, prodBA.x) and q_approx(prodAB.y, prodBA.y) and
+             q_approx(prodAB.z, prodBA.z)))
+
+    PRINT "=== All math/quaternion.lpp tests passed ==="
+end
+
+if __MAIN__ then q_run_tests() end

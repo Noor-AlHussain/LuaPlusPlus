@@ -1,0 +1,2 @@
+-- expect: LPP0008 line=2
+var x = `a`

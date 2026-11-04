@@ -1,0 +1,2 @@
+Runtime Error: <case>:2: attempt to concatenate local 'name' (a nil value)
+before

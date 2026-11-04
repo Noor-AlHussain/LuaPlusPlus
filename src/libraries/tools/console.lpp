@@ -1,0 +1,477 @@
+-- tools/console.lpp
+-- Lua++ Developer Console — commands, cvars, history, aliases
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random,pow,
+--   atan,log,exp,tan (NOT asin,acos,fmod)
+-- * Available strings: strlen,strsub,strupper,strlower,strfind,
+--   strformat, plus raw tostring/tonumber
+--
+-- Self-contained by design (no cross-file `require`), matching this
+-- stdlib's existing convention of every file being independently
+-- runnable/testable on its own.
+--
+-- Classes:
+--   ConsoleCommand -- one registered command's name/handler/help text
+--   CVar           -- a typed, gettable/settable dev variable ("god_mode 1")
+--   Console        -- ties commands + cvars + aliases + history + output log together
+
+-- ============================================================
+-- TOKENIZER -- splits a raw input line into whitespace-separated
+-- tokens, respecting "double-quoted substrings with spaces"
+-- ============================================================
+
+func con_tokenize(line)
+    var tokens = Array()
+    var n = strlen(line)
+    var i = 1
+    WHILE i <= n DO
+        var c = strsub(line, i, i)
+        if c == " " then
+            i += 1
+        elseif c == "\"" then
+            var j = i + 1
+            var start = j
+            WHILE j <= n and strsub(line, j, j) != "\"" DO
+                j += 1
+            END
+            tokens:push(strsub(line, start, j - 1))
+            i = j + 1
+        else
+            var start = i
+            var j = i
+            WHILE j <= n and strsub(line, j, j) != " " DO
+                j += 1
+            END
+            tokens:push(strsub(line, start, j - 1))
+            i = j
+        end
+    END
+    return tokens
+end
+
+-- ============================================================
+-- CONSOLECOMMAND
+-- ============================================================
+
+Class ConsoleCommand
+    var name = ""
+    var handler = nil       -- func(args: Array of string, console) -> string-or-nil (result/error text)
+    var description = ""
+    var minArgs = 0
+
+    constructor(name, handler, description, minArgs)
+        self.name = name or ""
+        self.handler = handler
+        self.description = description or ""
+        self.minArgs = minArgs ?? 0
+    end
+end
+
+-- ============================================================
+-- CVAR -- a typed dev variable
+-- ============================================================
+
+Class CVar
+    var name = ""
+    var vtype = "string"    -- "int" | "float" | "bool" | "string"
+    var value = nil
+    var description = ""
+
+    constructor(name, vtype, defaultValue, description)
+        self.name = name or ""
+        self.vtype = vtype or "string"
+        self.value = defaultValue
+        self.description = description or ""
+    end
+
+    -- Parses a raw string token into this cvar's declared type and
+    -- stores it. Accepts "1"/"0"/"true"/"false" for bool cvars.
+    -- Returns true on success, false if the string couldn't be parsed
+    -- as this cvar's type (the cvar's value is left unchanged).
+    func setFromString(raw)
+        if self.vtype == "int" then
+            var n = tonumber(raw)
+            if n == nil then return false end
+            self.value = floor(n)
+            return true
+        elseif self.vtype == "float" then
+            var n = tonumber(raw)
+            if n == nil then return false end
+            self.value = n
+            return true
+        elseif self.vtype == "bool" then
+            if raw == "1" or raw == "true" then
+                self.value = true
+                return true
+            elseif raw == "0" or raw == "false" then
+                self.value = false
+                return true
+            end
+            return false
+        else
+            self.value = raw
+            return true
+        end
+    end
+
+    func toDisplayString()
+        if self.vtype == "bool" then
+            if self.value then return "true" end
+            return "false"
+        end
+        return tostring(self.value)
+    end
+end
+
+-- ============================================================
+-- CONSOLE -- commands + cvars + aliases + history + output log
+-- ============================================================
+
+Class Console
+    var commands = nil        -- {} name -> ConsoleCommand
+    var cvars = nil            -- {} name -> CVar
+    var aliases = nil          -- {} aliasName -> full command line string
+    var history = nil          -- Array of every executed raw line, oldest first
+    var historyCursor = 0       -- 0 means "not currently browsing history"
+    var outputLog = nil         -- Array of output lines
+    var maxOutputLines = 200
+
+    constructor(maxOutputLines)
+        self.commands = {}
+        self.cvars = {}
+        self.aliases = {}
+        self.history = Array()
+        self.historyCursor = 0
+        self.outputLog = Array()
+        self.maxOutputLines = maxOutputLines ?? 200
+    end
+
+    func registerCommand(name, handler, description, minArgs)
+        self.commands[name] = ConsoleCommand(name, handler, description, minArgs)
+        return self
+    end
+
+    func registerCVar(name, vtype, defaultValue, description)
+        self.cvars[name] = CVar(name, vtype, defaultValue, description)
+        return self
+    end
+
+    func registerAlias(aliasName, expandsTo)
+        self.aliases[aliasName] = expandsTo
+        return self
+    end
+
+    func _log(line)
+        self.outputLog:push(line)
+        WHILE self.outputLog:len() > self.maxOutputLines DO
+            self.outputLog:remove(1)
+        END
+    end
+
+    func clearOutput()
+        self.outputLog = Array()
+    end
+
+    -- Executes one raw input line: resolves an alias if the first
+    -- token matches one, checks for a "cvarName value" cvar-set
+    -- pattern, otherwise dispatches to a registered ConsoleCommand.
+    -- Every executed (non-blank) line is appended to :history()
+    -- regardless of whether it succeeded, mirroring how a real shell
+    -- history works. Returns the result/error string (also appended
+    -- to the output log); returns nil for a blank input line (not
+    -- logged, not added to history).
+    func execute(line)
+        if strlen(line) == 0 then return nil end
+
+        self.history:push(line)
+        self.historyCursor = 0
+
+        var resolved = line
+        var firstSpace = con_findFirstSpace(line)
+        var firstToken = line
+        var rest = ""
+        if firstSpace != nil then
+            firstToken = strsub(line, 1, firstSpace - 1)
+            rest = strsub(line, firstSpace, strlen(line))
+        end
+        if self.aliases[firstToken] != nil then
+            resolved = self.aliases[firstToken] .. rest
+        end
+
+        var tokens = con_tokenize(resolved)
+        if tokens:len() == 0 then return nil end
+
+        var cmdName = tokens:get(1)
+        var args = Array()
+        var i = 2
+        WHILE i <= tokens:len() DO
+            args:push(tokens:get(i))
+            i += 1
+        END
+
+        -- cvar get/set: "cvarName" alone prints its value,
+        -- "cvarName newValue" sets it.
+        if self.cvars[cmdName] != nil then
+            var cvar = self.cvars[cmdName]
+            if args:len() == 0 then
+                var msg = f"{cvar.name} = {cvar:toDisplayString()}"
+                self:_log(msg)
+                return msg
+            else
+                var ok = cvar:setFromString(args:get(1))
+                if ok then
+                    var msg = f"{cvar.name} set to {cvar:toDisplayString()}"
+                    self:_log(msg)
+                    return msg
+                else
+                    var msg = f"error: '{args:get(1)}' is not a valid {cvar.vtype} for {cvar.name}"
+                    self:_log(msg)
+                    return msg
+                end
+            end
+        end
+
+        var cmd = self.commands[cmdName]
+        if cmd == nil then
+            var msg = f"unknown command: {cmdName}"
+            self:_log(msg)
+            return msg
+        end
+
+        if args:len() < cmd.minArgs then
+            var msg = f"'{cmdName}' requires at least {cmd.minArgs} argument(s)"
+            self:_log(msg)
+            return msg
+        end
+
+        var result = cmd.handler(args, self)
+        if result != nil then
+            self:_log(result)
+        end
+        return result
+    end
+
+    -- Returns an Array() of every registered command name whose name
+    -- starts with `prefix` -- for tab-completion-style suggestions.
+    func suggest(prefix)
+        var result = Array()
+        FOR name, cmd IN self.commands DO
+            if con_startsWith(name, prefix) then
+                result:push(name)
+            end
+        END
+        result:sort(func(a, b) return a < b end)
+        return result
+    end
+
+    -- Moves backward through history (toward older entries) and
+    -- returns the line at the new cursor position, or nil if already
+    -- at the oldest entry (or history is empty).
+    func historyPrevious()
+        var n = self.history:len()
+        if n == 0 then return nil end
+        if self.historyCursor < n then
+            self.historyCursor = self.historyCursor + 1
+        end
+        return self.history:get(n - self.historyCursor + 1)
+    end
+
+    -- Moves forward through history (toward newer entries). Returns
+    -- nil (and resets to "not browsing") once past the newest entry.
+    func historyNext()
+        if self.historyCursor <= 1 then
+            self.historyCursor = 0
+            return nil
+        end
+        self.historyCursor = self.historyCursor - 1
+        var n = self.history:len()
+        return self.history:get(n - self.historyCursor + 1)
+    end
+end
+
+func con_findFirstSpace(s)
+    var n = strlen(s)
+    var i = 1
+    WHILE i <= n DO
+        if strsub(s, i, i) == " " then return i end
+        i += 1
+    END
+    return nil
+end
+
+func con_startsWith(s, prefix)
+    var pl = strlen(prefix)
+    if pl > strlen(s) then return false end
+    return strsub(s, 1, pl) == prefix
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func con_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func con_run_tests()
+    PRINT "=== tools/console.lpp self-tests ==="
+
+    -- Test 1: tokenizer splits on whitespace
+    var t1 = con_tokenize("give player 50")
+    con_check("tokenizer splits plain whitespace-separated args",
+        t1:len() == 3 and t1:get(1) == "give" and t1:get(2) == "player" and t1:get(3) == "50")
+
+    -- Test 2: tokenizer respects double-quoted substrings with spaces
+    var t2 = con_tokenize("say \"hello there friend\" now")
+    con_check("tokenizer keeps a quoted substring as one token",
+        t2:len() == 3 and t2:get(2) == "hello there friend")
+
+    -- Test 3: register + execute a basic command
+    var c1 = Console()
+    var received = nil
+    c1:registerCommand("echo", func(args, console)
+        received = args
+        return "ok"
+    end, "echoes its args", 0)
+    var res1 = c1:execute("echo hello world")
+    con_check("execute dispatches to the registered handler", res1 == "ok")
+    con_check("handler receives parsed args", received:get(1) == "hello" and received:get(2) == "world")
+
+    -- Test 4: unknown command returns an error message, doesn't crash
+    var res2 = c1:execute("nosuchcommand foo")
+    con_check("executing an unknown command returns an error string",
+        con_startsWith(res2, "unknown command"))
+
+    -- Test 5: minArgs validation rejects too few arguments
+    var c2 = Console()
+    c2:registerCommand("heal", func(args, console) return "healed" end, "heal target", 2)
+    var res3 = c2:execute("heal player")  -- only 1 arg, needs 2
+    con_check("a command with too few args is rejected before running",
+        con_startsWith(res3, "'heal' requires"))
+    var res4 = c2:execute("heal player 50")
+    con_check("a command with enough args runs normally", res4 == "healed")
+
+    -- Test 6: history records every executed non-blank line in order
+    var c3 = Console()
+    c3:registerCommand("noop", func(args, console) return nil end, "", 0)
+    c3:execute("noop 1")
+    c3:execute("noop 2")
+    c3:execute("noop 3")
+    con_check("history records every executed line in order",
+        c3.history:get(1) == "noop 1" and c3.history:get(3) == "noop 3")
+
+    -- Test 7: blank input isn't added to history
+    var histLenBefore = c3.history:len()
+    c3:execute("")
+    con_check("blank input is not added to history",
+        c3.history:len() == histLenBefore)
+
+    -- Test 8: historyPrevious/historyNext navigate correctly
+    var c4 = Console()
+    c4:registerCommand("x", func(a, cc) return nil end, "", 0)
+    c4:execute("x 1")
+    c4:execute("x 2")
+    c4:execute("x 3")
+    con_check("historyPrevious returns the most recent entry first",
+        c4:historyPrevious() == "x 3")
+    con_check("historyPrevious moves further back on repeated calls",
+        c4:historyPrevious() == "x 2")
+    con_check("historyNext moves forward again",
+        c4:historyNext() == "x 3")
+    con_check("historyNext past the newest entry returns nil",
+        c4:historyNext() == nil)
+
+    -- Test 9: suggest() returns commands matching a prefix, sorted
+    var c5 = Console()
+    c5:registerCommand("give", func(a, cc) return nil end, "", 0)
+    c5:registerCommand("god", func(a, cc) return nil end, "", 0)
+    c5:registerCommand("goto", func(a, cc) return nil end, "", 0)
+    c5:registerCommand("heal", func(a, cc) return nil end, "", 0)
+    var suggestions = c5:suggest("go")
+    con_check("suggest returns exactly the matching-prefix commands",
+        suggestions:len() == 2)
+    con_check("suggest results are sorted alphabetically",
+        suggestions:get(1) == "god" and suggestions:get(2) == "goto")
+
+    -- Test 10: cvar registration + get (no args prints current value)
+    var c6 = Console()
+    c6:registerCVar("god_mode", "bool", false, "invincibility toggle")
+    var getMsg = c6:execute("god_mode")
+    con_check("querying a cvar with no args reports its current value",
+        getMsg == "god_mode = false")
+
+    -- Test 11: cvar set (bool)
+    var setMsg = c6:execute("god_mode 1")
+    con_check("setting a bool cvar via '1' works",
+        setMsg == "god_mode set to true")
+    con_check("the cvar's underlying value actually changed",
+        c6.cvars["god_mode"].value == true)
+
+    -- Test 12: cvar set (int) and (float)
+    var c7 = Console()
+    c7:registerCVar("gravity", "float", 9.8, "world gravity")
+    c7:registerCVar("max_lives", "int", 3, "starting lives")
+    c7:execute("gravity 3.5")
+    c7:execute("max_lives 9")
+    con_check("float cvar set applies the parsed value",
+        c7.cvars["gravity"].value == 3.5)
+    con_check("int cvar set applies the floored parsed value",
+        c7.cvars["max_lives"].value == 9)
+
+    -- Test 13: cvar set rejects an invalid value for its type without changing it
+    var c8 = Console()
+    c8:registerCVar("speed", "int", 5, "")
+    var badSet = c8:execute("speed not_a_number")
+    con_check("setting a cvar with an invalid value reports an error",
+        con_startsWith(badSet, "error:"))
+    con_check("an invalid cvar set leaves the value unchanged",
+        c8.cvars["speed"].value == 5)
+
+    -- Test 14: alias expands to its target command before dispatch
+    var c9 = Console()
+    var aliasHit = false
+    c9:registerCommand("teleport", func(args, console)
+        aliasHit = true
+        return "teleported to " .. args:get(1)
+    end, "", 1)
+    c9:registerAlias("tp", "teleport")
+    var aliasResult = c9:execute("tp spawn")
+    con_check("an alias resolves to its target command", aliasHit)
+    con_check("args after the alias name are still passed through",
+        aliasResult == "teleported to spawn")
+
+    -- Test 15: output log accumulates and caps at maxOutputLines
+    var c10 = Console(3)
+    c10:registerCommand("say", func(args, cc) return args:get(1) end, "", 1)
+    c10:execute("say one")
+    c10:execute("say two")
+    c10:execute("say three")
+    c10:execute("say four")
+    con_check("output log is capped at maxOutputLines",
+        c10.outputLog:len() == 3)
+    con_check("output log drops the oldest entry once capped",
+        c10.outputLog:get(1) == "two")
+
+    -- Test 16: clearOutput empties the log
+    c10:clearOutput()
+    con_check("clearOutput empties the output log", c10.outputLog:len() == 0)
+
+    -- Test 17: CVar.toDisplayString formats each type sensibly
+    var boolCvar = CVar("flag", "bool", true, "")
+    var floatCvar = CVar("spd", "float", 2.5, "")
+    con_check("bool cvar displays as 'true'/'false', not '1'/'0'",
+        boolCvar:toDisplayString() == "true")
+    con_check("float cvar displays via tostring",
+        floatCvar:toDisplayString() == tostring(2.5))
+
+    PRINT "=== All tools/console.lpp tests passed ==="
+end
+
+if __MAIN__ then con_run_tests() end

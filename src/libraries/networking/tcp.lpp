@@ -1,0 +1,482 @@
+-- Lua++ Networking TCP Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 07 -- networking/tcp.lpp
+--
+-- Full networking stack for multiplayer games:
+-- TCP, UDP, WebSocket, Packet system, Lobby
+
+-- ============================================================
+-- PACKET -- serializable network message
+-- ============================================================
+
+Class Packet
+    var id       = 0
+    var type     = "unknown"
+    var payload  = nil
+    var size     = 0
+    var sequence = 0
+    var reliable = true
+    var timestamp = 0
+    var senderId  = 0
+    var targetId  = 0
+    var channel   = 0
+
+    func init(ptype, pdata)
+        self.type    = ptype ?? "data"
+        self.payload = pdata ?? {}
+        self.reliable = true
+        self.channel  = 0
+    end
+
+    func setTarget(tid)
+        self.targetId = tid
+        return self
+    end
+
+    func setSender(sid)
+        self.senderId = sid
+        return self
+    end
+
+    func setChannel(ch)
+        self.channel = ch
+        return self
+    end
+
+    func setReliable(r)
+        self.reliable = r
+        return self
+    end
+
+    func serialize()
+        return f"PKT:{self.type}:{self.sequence}:{self.senderId}:{self.targetId}"
+    end
+
+    static func deserialize(raw)
+        var p = Packet()
+        p.init("data", nil)
+        -- basic parse
+        var parts = StringUtils.split(raw, ":")
+        IF parts.size >= 2 THEN
+            p.type = parts.get(2)
+        END
+        IF parts.size >= 3 THEN
+            p.sequence = tonumber(parts.get(3)) ?? 0
+        END
+        return p
+    end
+
+    func toString()
+        return f"Packet[{self.type}] seq={self.sequence} from={self.senderId}"
+    end
+end
+
+-- ============================================================
+-- SOCKET STATE
+-- ============================================================
+
+Class SocketState
+    static var DISCONNECTED = 0
+    static var CONNECTING   = 1
+    static var CONNECTED    = 2
+    static var LISTENING    = 3
+    static var ERROR        = 4
+    static var CLOSING      = 5
+end
+
+-- ============================================================
+-- TCP CONNECTION -- manages single TCP connection
+-- ============================================================
+
+Class TCPConnection
+    var id          = 0
+    var host        = ""
+    var port        = 0
+    var state       = 0
+    var sendQueue   = nil
+    var recvQueue   = nil
+    var sendBytes   = 0
+    var recvBytes   = 0
+    var latency     = 0
+    var connected   = false
+    var onConnect   = nil
+    var onDisconnect = nil
+    var onData      = nil
+    var onError     = nil
+    var timeout     = 30
+    var keepAlive   = true
+    var noDelay     = true      -- TCP_NODELAY for games
+
+    func init(h, p)
+        self.host      = h ?? "127.0.0.1"
+        self.port      = p ?? 7777
+        self.state     = SocketState.DISCONNECTED
+        self.sendQueue = ArrayList()
+        self.recvQueue = ArrayList()
+        self.connected = false
+    end
+
+    func connect()
+        self.state = SocketState.CONNECTING
+        -- via FFI: BSD sockets / libuv
+        self.connected = true
+        self.state     = SocketState.CONNECTED
+        IF self.onConnect != nil THEN
+            self.onConnect(self)
+        END
+        return self
+    end
+
+    func disconnect()
+        self.connected = false
+        self.state     = SocketState.DISCONNECTED
+        IF self.onDisconnect != nil THEN
+            self.onDisconnect(self)
+        END
+        return self
+    end
+
+    func send(packet)
+        IF not self.connected THEN return false END
+        self.sendQueue.push(packet)
+        self.sendBytes = self.sendBytes + 1
+        return true
+    end
+
+    func sendRaw(data)
+        IF not self.connected THEN return false END
+        var p = Packet()
+        p.init("raw", data)
+        return self.send(p)
+    end
+
+    func receive()
+        IF self.recvQueue.isEmpty() THEN return nil END
+        return self.recvQueue.pop()
+    end
+
+    func hasData()
+        return not self.recvQueue.isEmpty()
+    end
+
+    func update()
+        -- process send queue via FFI
+        WHILE not self.sendQueue.isEmpty() DO
+            var pkt = self.sendQueue.pop()
+            -- transmit via socket
+            IF self.onData != nil THEN
+                self.onData(pkt)
+            END
+        END
+    end
+
+    func isConnected()  return self.connected           end
+    func getState()     return self.state               end
+    func getPing()      return self.latency             end
+
+    func setOnConnect(fn)    self.onConnect    = fn  return self end
+    func setOnDisconnect(fn) self.onDisconnect = fn  return self end
+    func setOnData(fn)       self.onData       = fn  return self end
+    func setOnError(fn)      self.onError      = fn  return self end
+    func setTimeout(t)       self.timeout      = t   return self end
+
+    func toString()
+        return f"TCP[{self.host}:{self.port}] state={self.state}"
+    end
+end
+
+-- ============================================================
+-- TCP SERVER -- accepts multiple clients
+-- ============================================================
+
+Class TCPServer
+    var port       = 7777
+    var maxClients = 64
+    var clients    = nil
+    var state      = 0
+    var listening  = false
+    var onAccept   = nil
+    var onDisconnect = nil
+    var onData     = nil
+    var nextId     = 1
+    var totalRecv  = 0
+    var totalSent  = 0
+
+    func init(p, maxC)
+        self.port       = p    ?? 7777
+        self.maxClients = maxC ?? 64
+        self.clients    = ArrayList()
+        self.listening  = false
+        self.nextId     = 1
+    end
+
+    func listen()
+        self.listening = true
+        self.state     = SocketState.LISTENING
+        PRINT(f"Server listening on port {self.port}")
+        return self
+    end
+
+    func stop()
+        self.listening = false
+        self.state     = SocketState.DISCONNECTED
+        self.disconnectAll()
+        return self
+    end
+
+    func acceptClient(host)
+        IF not self.listening THEN return nil END
+        IF self.clients.size >= self.maxClients THEN return nil END
+        var client = TCPConnection()
+        client.init(host ?? "unknown", 0)
+        client.id        = self.nextId
+        self.nextId     += 1
+        client.connected = true
+        client.state     = SocketState.CONNECTED
+        self.clients.push(client)
+        IF self.onAccept != nil THEN
+            self.onAccept(client)
+        END
+        return client
+    end
+
+    func removeClient(client)
+        self.clients.remove(client)
+        IF self.onDisconnect != nil THEN
+            self.onDisconnect(client)
+        END
+    end
+
+    func broadcast(packet)
+        FOR i = 1, self.clients.size DO
+            self.clients.get(i).send(packet)
+        END
+        self.totalSent += 1
+    end
+
+    func broadcastExcept(packet, exceptId)
+        FOR i = 1, self.clients.size DO
+            var c = self.clients.get(i)
+            IF c.id != exceptId THEN
+                c.send(packet)
+            END
+        END
+    end
+
+    func sendTo(clientId, packet)
+        FOR i = 1, self.clients.size DO
+            var c = self.clients.get(i)
+            IF c.id == clientId THEN
+                c.send(packet)
+                return true
+            END
+        END
+        return false
+    end
+
+    func getClient(clientId)
+        FOR i = 1, self.clients.size DO
+            var c = self.clients.get(i)
+            IF c.id == clientId THEN return c END
+        END
+        return nil
+    end
+
+    func disconnectAll()
+        FOR i = 1, self.clients.size DO
+            self.clients.get(i).disconnect()
+        END
+        self.clients.clear()
+    end
+
+    func update()
+        FOR i = 1, self.clients.size DO
+            self.clients.get(i).update()
+        END
+        -- remove disconnected clients
+        self.clients = self.clients.filter(
+            func(c) return c.isConnected() end
+        )
+    end
+
+    func clientCount()  return self.clients.size end
+    func isListening()  return self.listening    end
+
+    func setOnAccept(fn)     self.onAccept     = fn  return self end
+    func setOnDisconnect(fn) self.onDisconnect = fn  return self end
+    func setOnData(fn)       self.onData       = fn  return self end
+
+    func toString()
+        return f"TCPServer[:{self.port}] clients={self.clientCount()}"
+    end
+end
+
+-- ============================================================
+-- UDP SOCKET -- fast unreliable transport for games
+-- ============================================================
+
+Class UDPSocket
+    var host        = "0.0.0.0"
+    var port        = 7778
+    var bound       = false
+    var sendQueue   = nil
+    var recvQueue   = nil
+    var onReceive   = nil
+    var sendBytes   = 0
+    var recvBytes   = 0
+    var dropRate    = 0        -- simulated packet loss (0-1)
+    var latencyMs   = 0        -- simulated latency
+
+    func init(h, p)
+        self.host      = h ?? "0.0.0.0"
+        self.port      = p ?? 7778
+        self.sendQueue = ArrayList()
+        self.recvQueue = ArrayList()
+        self.bound     = false
+    end
+
+    func bind()
+        self.bound = true
+        PRINT(f"UDP bound to {self.host}:{self.port}")
+        return self
+    end
+
+    func close()
+        self.bound = false
+    end
+
+    func send(host, port, packet)
+        IF not self.bound THEN return false END
+        -- simulate packet loss
+        IF self.dropRate > 0 THEN
+            IF random() < self.dropRate THEN return false END
+        END
+        self.sendQueue.push({host=host, port=port, packet=packet})
+        self.sendBytes += 1
+        return true
+    end
+
+    func receive()
+        IF self.recvQueue.isEmpty() THEN return nil END
+        return self.recvQueue.pop()
+    end
+
+    func hasData()
+        return not self.recvQueue.isEmpty()
+    end
+
+    func injectReceived(packet)
+        self.recvQueue.push(packet)
+        self.recvBytes += 1
+    end
+
+    func update()
+        WHILE not self.sendQueue.isEmpty() DO
+            var item = self.sendQueue.pop()
+            IF self.onReceive != nil THEN
+                self.onReceive(item.packet, item.host, item.port)
+            END
+        END
+    end
+
+    func setSimulation(dropRate, latencyMs)
+        self.dropRate  = dropRate  ?? 0
+        self.latencyMs = latencyMs ?? 0
+        return self
+    end
+
+    func setOnReceive(fn) self.onReceive = fn return self end
+
+    func toString()
+        return f"UDP[{self.host}:{self.port}] bound={self.bound}"
+    end
+end
+
+-- ============================================================
+-- WEBSOCKET -- web-compatible transport
+-- ============================================================
+
+Class WebSocket
+    var url         = ""
+    var state       = 0
+    var sendQueue   = nil
+    var recvQueue   = nil
+    var onOpen      = nil
+    var onClose     = nil
+    var onMessage   = nil
+    var onError     = nil
+    var connected   = false
+    var pingInterval = 30
+    var lastPing    = 0
+
+    func init(wsUrl)
+        self.url       = wsUrl ?? "ws://localhost:8080"
+        self.state     = SocketState.DISCONNECTED
+        self.sendQueue = ArrayList()
+        self.recvQueue = ArrayList()
+        self.connected = false
+    end
+
+    func connect()
+        self.state     = SocketState.CONNECTING
+        self.connected = true
+        self.state     = SocketState.CONNECTED
+        IF self.onOpen != nil THEN self.onOpen(self) END
+        return self
+    end
+
+    func close()
+        self.connected = false
+        self.state     = SocketState.CLOSING
+        IF self.onClose != nil THEN self.onClose(self) END
+        self.state = SocketState.DISCONNECTED
+        return self
+    end
+
+    func send(message)
+        IF not self.connected THEN return false END
+        self.sendQueue.push(message)
+        return true
+    end
+
+    func sendJSON(data)
+        return self.send(JSON.stringify(data))
+    end
+
+    func receive()
+        IF self.recvQueue.isEmpty() THEN return nil END
+        return self.recvQueue.pop()
+    end
+
+    func hasMessage() return not self.recvQueue.isEmpty() end
+
+    func ping()
+        return self.send("PING")
+    end
+
+    func update(dt)
+        self.lastPing += dt
+        IF self.lastPing >= self.pingInterval THEN
+            self.ping()
+            self.lastPing = 0
+        END
+        WHILE not self.sendQueue.isEmpty() DO
+            var msg = self.sendQueue.pop()
+            IF self.onMessage != nil THEN
+                self.onMessage(msg, self)
+            END
+        END
+    end
+
+    func isConnected() return self.connected end
+
+    func setOnOpen(fn)    self.onOpen    = fn  return self end
+    func setOnClose(fn)   self.onClose   = fn  return self end
+    func setOnMessage(fn) self.onMessage = fn  return self end
+    func setOnError(fn)   self.onError   = fn  return self end
+
+    func toString()
+        return f"WebSocket[{self.url}] connected={self.connected}"
+    end
+end

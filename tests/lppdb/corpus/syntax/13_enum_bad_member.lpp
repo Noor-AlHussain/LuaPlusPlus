@@ -1,0 +1,4 @@
+-- expect: LPP1006 line=3
+enum E
+  5
+end

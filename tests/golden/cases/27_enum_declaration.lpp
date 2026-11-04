@@ -1,0 +1,27 @@
+Enum Direction
+  NORTH
+  SOUTH
+  EAST
+  WEST
+end
+
+Enum HttpStatus
+  OK = 200
+  CREATED = 201
+  NOT_FOUND = 404
+  SERVER_ERROR
+end
+
+PRINT Direction.NORTH
+PRINT Direction.WEST
+PRINT Direction.nameOf(3)
+
+PRINT HttpStatus.OK
+PRINT HttpStatus.NOT_FOUND
+PRINT HttpStatus.SERVER_ERROR
+PRINT HttpStatus.nameOf(200)
+
+var code = HttpStatus.CREATED
+if code == HttpStatus.CREATED then
+  PRINT "matched"
+end

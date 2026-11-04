@@ -1,0 +1,7 @@
+var arr = Array(10, 20, 30)
+FOR i IN arr DO
+    PRINT i
+END
+FOR i, v IN arr DO
+    PRINT f"{i}:{v}"
+END

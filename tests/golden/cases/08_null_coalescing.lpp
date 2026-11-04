@@ -1,0 +1,4 @@
+var a = nil
+var b = "value"
+PRINT a ?? "default"
+PRINT b ?? "default"

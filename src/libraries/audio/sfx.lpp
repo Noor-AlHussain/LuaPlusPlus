@@ -1,0 +1,539 @@
+-- Lua++ Audio SFX Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 05 -- audio/sfx.lpp
+
+-- ============================================================
+-- SOUND -- single sound asset
+-- ============================================================
+
+Class Sound
+    var id       = 0
+    var path     = ""
+    var loaded   = false
+    var duration = 0
+    var channels = 1
+    var sampleRate = 44100
+
+    func init(filepath)
+        self.path   = filepath ?? ""
+        self.loaded = false
+    end
+
+    func load()
+        -- via FFI: OpenAL / SDL_mixer
+        self.loaded = true
+        return self
+    end
+
+    func unload()
+        self.loaded = false
+        return self
+    end
+
+    func isLoaded()  return self.loaded end
+    func getPath()   return self.path   end
+
+    func toString()
+        return f"Sound[{self.path}]"
+    end
+end
+
+-- ============================================================
+-- SOUND INSTANCE -- a playing instance of a sound
+-- ============================================================
+
+Class SoundInstance
+    var sound    = nil
+    var volume   = 1.0
+    var pitch    = 1.0
+    var pan      = 0.0       -- -1 left, 0 center, 1 right
+    var looping  = false
+    var playing  = false
+    var paused   = false
+    var elapsed  = 0
+    var id       = 0
+
+    func init(snd)
+        self.sound   = snd
+        self.volume  = 1.0
+        self.pitch   = 1.0
+        self.pan     = 0.0
+        self.looping = false
+        self.playing = false
+    end
+
+    func play()
+        self.playing = true
+        self.paused  = false
+        self.elapsed = 0
+        return self
+    end
+
+    func stop()
+        self.playing = false
+        self.paused  = false
+        self.elapsed = 0
+        return self
+    end
+
+    func pause()
+        IF self.playing THEN
+            self.paused  = true
+            self.playing = false
+        END
+        return self
+    end
+
+    func resume()
+        IF self.paused THEN
+            self.paused  = false
+            self.playing = true
+        END
+        return self
+    end
+
+    func setVolume(v)
+        self.volume = MathUtils.clamp(v, 0, 1)
+        return self
+    end
+
+    func setPitch(p)
+        self.pitch = MathUtils.clamp(p, 0.1, 4.0)
+        return self
+    end
+
+    func setPan(p)
+        self.pan = MathUtils.clamp(p, -1, 1)
+        return self
+    end
+
+    func setLooping(l)
+        self.looping = l
+        return self
+    end
+
+    func fadeIn(duration)
+        self.volume = 0
+        self.play()
+        -- tween volume from 0 to 1
+        var tw = Tween()
+        tw.init(0, 1, duration)
+        tw.setOnUpdate(func(v) self.volume = v end)
+        tw.start()
+        return self
+    end
+
+    func fadeOut(duration)
+        var startVol = self.volume
+        var tw = Tween()
+        tw.init(startVol, 0, duration)
+        tw.setOnUpdate(func(v) self.volume = v end)
+        tw.setOnDone(func() self.stop() end)
+        tw.start()
+        return self
+    end
+
+    func update(dt)
+        IF not self.playing THEN return END
+        self.elapsed = self.elapsed + dt
+        IF self.sound != nil and self.elapsed >= self.sound.duration THEN
+            IF self.looping THEN
+                self.elapsed = 0
+            ELSE
+                self.playing = false
+                self.elapsed = 0
+            END
+        END
+    end
+
+    func isPlaying()  return self.playing end
+    func isPaused()   return self.paused  end
+    func isDone()     return not self.playing and not self.paused end
+    func progress()
+        IF self.sound == nil or self.sound.duration == 0 THEN return 0 END
+        return self.elapsed / self.sound.duration
+    end
+end
+
+-- ============================================================
+-- SFX MANAGER -- manages all sound effects
+-- ============================================================
+
+Class SFXManager
+    var sounds    = nil     -- name -> Sound
+    var instances = nil     -- active SoundInstance list
+    var masterVol = 1.0
+    var sfxVol    = 1.0
+    var maxInstances = 32
+    var pool      = nil
+
+    func init()
+        self.sounds    = {}
+        self.instances = ArrayList()
+        self.pool      = ArrayList()
+        FOR i = 1, self.maxInstances DO
+            self.pool.push(SoundInstance())
+        END
+    end
+
+    func load(name, path)
+        var snd = Sound()
+        snd.init(path)
+        snd.load()
+        self.sounds[name] = snd
+        return snd
+    end
+
+    func unload(name)
+        IF self.sounds[name] != nil THEN
+            self.sounds[name].unload()
+            self.sounds[name] = nil
+        END
+        return self
+    end
+
+    func getSound(name)
+        return self.sounds[name]
+    end
+
+    func play(name, volume, pitch, pan)
+        var snd = self.sounds[name]
+        IF snd == nil THEN
+            PRINT(f"SFX: sound '{name}' not found")
+            return nil
+        END
+
+        -- acquire instance from pool
+        var inst = nil
+        IF not self.pool.isEmpty() THEN
+            inst = self.pool.pop()
+        ELSE
+            -- find oldest finished instance
+            FOR i = 1, self.instances.size DO
+                var candidate = self.instances.get(i)
+                IF candidate.isDone() THEN
+                    inst = candidate
+                    self.instances.removeAt(i)
+                    break
+                END
+            END
+        END
+
+        IF inst == nil THEN return nil END
+
+        inst.sound   = snd
+        inst.volume  = (volume ?? 1.0) * self.sfxVol * self.masterVol
+        inst.pitch   = pitch ?? 1.0
+        inst.pan     = pan ?? 0.0
+        inst.looping = false
+        inst.play()
+
+        self.instances.push(inst)
+        return inst
+    end
+
+    func playLoop(name, volume)
+        var inst = self.play(name, volume, 1.0, 0.0)
+        IF inst != nil THEN inst.setLooping(true) END
+        return inst
+    end
+
+    func playAt(name, worldX, worldY, listenerX, listenerY, maxDist)
+        var dx   = worldX - listenerX
+        var dy   = worldY - listenerY
+        var dist = sqrt(dx * dx + dy * dy)
+        var vol  = MathUtils.clamp(1 - dist / maxDist, 0, 1)
+        var pan  = MathUtils.clamp(dx / maxDist, -1, 1)
+        return self.play(name, vol, 1.0, pan)
+    end
+
+    func stopAll()
+        FOR i = 1, self.instances.size DO
+            var inst = self.instances.get(i)
+            inst.stop()
+            self.pool.push(inst)
+        END
+        self.instances.clear()
+        return self
+    end
+
+    func pauseAll()
+        FOR i = 1, self.instances.size DO
+            self.instances.get(i).pause()
+        END
+        return self
+    end
+
+    func resumeAll()
+        FOR i = 1, self.instances.size DO
+            self.instances.get(i).resume()
+        END
+        return self
+    end
+
+    func update(dt)
+        var alive = ArrayList()
+        FOR i = 1, self.instances.size DO
+            var inst = self.instances.get(i)
+            inst.update(dt)
+            IF inst.isDone() THEN
+                self.pool.push(inst)
+            ELSE
+                alive.push(inst)
+            END
+        END
+        self.instances = alive
+    end
+
+    func setMasterVolume(v)
+        self.masterVol = MathUtils.clamp(v, 0, 1)
+        return self
+    end
+
+    func setSFXVolume(v)
+        self.sfxVol = MathUtils.clamp(v, 0, 1)
+        return self
+    end
+
+    func activeCount()
+        return self.instances.size
+    end
+
+    func toString()
+        return f"SFXManager[active={self.activeCount()}]"
+    end
+end
+
+-- ============================================================
+-- MUSIC MANAGER -- background music with crossfade
+-- ============================================================
+
+Class MusicTrack
+    var name     = ""
+    var path     = ""
+    var volume   = 1.0
+    var pitch    = 1.0
+    var looping  = true
+    var loaded   = false
+
+    func init(trackName, trackPath)
+        self.name    = trackName ?? ""
+        self.path    = trackPath ?? ""
+        self.looping = true
+    end
+
+    func load()
+        self.loaded = true
+        return self
+    end
+
+    func toString()
+        return f"MusicTrack[{self.name}]"
+    end
+end
+
+Class MusicManager
+    var tracks      = nil
+    var current     = nil
+    var next        = nil
+    var masterVol   = 1.0
+    var musicVol    = 0.8
+    var fadeTime    = 1.0
+    var fadeTween   = nil
+    var playing     = false
+    var paused      = false
+
+    func init()
+        self.tracks    = {}
+        self.current   = nil
+        self.fadeTween = nil
+        self.playing   = false
+    end
+
+    func load(name, path)
+        var track = MusicTrack()
+        track.init(name, path)
+        track.load()
+        self.tracks[name] = track
+        return track
+    end
+
+    func play(name, fadeIn)
+        var track = self.tracks[name]
+        IF track == nil THEN
+            PRINT(f"Music: track '{name}' not found")
+            return self
+        END
+
+        IF self.current == track THEN return self END
+
+        IF self.current != nil and fadeIn THEN
+            -- crossfade
+            self.crossfadeTo(track)
+        ELSE
+            self.current = track
+            self.playing = true
+            track.volume = self.musicVol * self.masterVol
+        END
+
+        return self
+    end
+
+    func crossfadeTo(newTrack)
+        var oldTrack = self.current
+        self.next    = newTrack
+
+        var tw = Tween()
+        tw.init(1, 0, self.fadeTime)
+        tw.setOnUpdate(func(v)
+            IF oldTrack != nil THEN oldTrack.volume = v * self.musicVol END
+        end)
+        tw.setOnDone(func()
+            self.current      = newTrack
+            self.next         = nil
+            newTrack.volume   = self.musicVol * self.masterVol
+        end)
+        tw.start()
+        self.fadeTween = tw
+    end
+
+    func stop(fadeOut)
+        IF fadeOut and self.current != nil THEN
+            var tw = Tween()
+            tw.init(self.current.volume, 0, self.fadeTime)
+            tw.setOnUpdate(func(v)
+                IF self.current != nil THEN self.current.volume = v END
+            end)
+            tw.setOnDone(func()
+                self.current = nil
+                self.playing = false
+            end)
+            tw.start()
+            self.fadeTween = tw
+        ELSE
+            self.current = nil
+            self.playing = false
+        END
+        return self
+    end
+
+    func pause()
+        self.paused = true
+        return self
+    end
+
+    func resume()
+        self.paused = false
+        return self
+    end
+
+    func update(dt)
+        IF self.fadeTween != nil THEN
+            self.fadeTween.update(dt)
+            IF self.fadeTween.isDone() THEN
+                self.fadeTween = nil
+            END
+        END
+    end
+
+    func setFadeTime(t)
+        self.fadeTime = t
+        return self
+    end
+
+    func setMasterVolume(v)
+        self.masterVol = MathUtils.clamp(v, 0, 1)
+        return self
+    end
+
+    func setMusicVolume(v)
+        self.musicVol = MathUtils.clamp(v, 0, 1)
+        IF self.current != nil THEN
+            self.current.volume = self.musicVol * self.masterVol
+        END
+        return self
+    end
+
+    func getCurrentTrack()
+        return self.current
+    end
+
+    func isPlaying()
+        return self.playing and not self.paused
+    end
+
+    func toString()
+        var name = "none"
+        IF self.current != nil THEN name = self.current.name END
+        return f"MusicManager[current={name}]"
+    end
+end
+
+-- ============================================================
+-- AUDIO MIXER -- master audio controller
+-- ============================================================
+
+Class AudioMixer
+    var sfx      = nil
+    var music    = nil
+    var masterVol = 1.0
+    var muted    = false
+
+    func init()
+        self.sfx   = SFXManager()
+        self.music = MusicManager()
+        self.sfx.init()
+        self.music.init()
+    end
+
+    func update(dt)
+        self.sfx.update(dt)
+        self.music.update(dt)
+    end
+
+    func setMasterVolume(v)
+        self.masterVol = MathUtils.clamp(v, 0, 1)
+        self.sfx.setMasterVolume(v)
+        self.music.setMasterVolume(v)
+        return self
+    end
+
+    func mute()
+        self.muted = true
+        self.setMasterVolume(0)
+        return self
+    end
+
+    func unmute()
+        self.muted = false
+        self.setMasterVolume(1)
+        return self
+    end
+
+    func toggleMute()
+        IF self.muted THEN self.unmute() ELSE self.mute() END
+        return self
+    end
+
+    func pauseAll()
+        self.sfx.pauseAll()
+        self.music.pause()
+        return self
+    end
+
+    func resumeAll()
+        self.sfx.resumeAll()
+        self.music.resume()
+        return self
+    end
+
+    func stopAll()
+        self.sfx.stopAll()
+        self.music.stop(false)
+        return self
+    end
+
+    func toString()
+        return f"AudioMixer[vol={self.masterVol} muted={self.muted}]"
+    end
+end

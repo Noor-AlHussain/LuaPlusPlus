@@ -1,0 +1,395 @@
+-- utils/localization.lpp
+-- Lua++ Localization / i18n System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available strings: strlen,strsub,strupper,strlower,strfind,
+--   strformat, plus raw tostring/tonumber
+--
+-- Self-contained by design (no cross-file `require`), matching this
+-- stdlib's existing convention of every file being independently
+-- runnable/testable on its own.
+--
+-- Classes:
+--   LocaleData    -- one locale's key -> template-string table + plural rule
+--   Localization  -- active/fallback locale switching, lookup, interpolation
+
+-- ============================================================
+-- LOCALEDATA -- one locale's strings
+-- ============================================================
+
+Class LocaleData
+    var code = ""            -- e.g. "en", "ar", "fr"
+    var strings = nil          -- {} key -> template string (may contain {placeholders})
+    var pluralStrings = nil     -- {} key -> {one=str, other=str} (or a fuller form via pluralRule)
+    var pluralRule = nil        -- func(count) -> "one" | "other" (or any custom category name)
+
+    constructor(code)
+        self.code = code or "en"
+        self.strings = {}
+        self.pluralStrings = {}
+        self.pluralRule = loc_defaultPluralRule
+    end
+
+    func set(key, template)
+        self.strings[key] = template
+        return self
+    end
+
+    func has(key)
+        return self.strings[key] != nil
+    end
+
+    -- forms: a table like {one="{count} item", other="{count} items"}.
+    -- The category names used as keys must match whatever
+    -- self.pluralRule returns for this locale (default rule only ever
+    -- returns "one"/"other" -- see loc_defaultPluralRule).
+    func setPlural(key, forms)
+        self.pluralStrings[key] = forms
+        return self
+    end
+
+    func hasPlural(key)
+        return self.pluralStrings[key] != nil
+    end
+end
+
+-- Default English-style plural rule: exactly 1 is "one", everything
+-- else (including 0 and negative counts) is "other". Locales needing
+-- richer rules (e.g. a language with a distinct "zero" or "two"
+-- category) can assign their own func(count)->categoryName to
+-- LocaleData.pluralRule instead.
+func loc_defaultPluralRule(count)
+    if count == 1 then return "one" end
+    return "other"
+end
+
+-- ============================================================
+-- LOCALIZATION -- the active/fallback lookup + interpolation engine
+-- ============================================================
+
+Class Localization
+    var locales = nil          -- {} code -> LocaleData
+    var activeCode = ""
+    var fallbackCode = ""
+    var missingKeyFormat = "[[missing:{key}]]"
+
+    constructor(fallbackCode)
+        self.locales = {}
+        self.fallbackCode = fallbackCode or "en"
+        self.activeCode = self.fallbackCode
+    end
+
+    func registerLocale(localeData)
+        self.locales[localeData.code] = localeData
+        return self
+    end
+
+    func removeLocale(code)
+        self.locales[code] = nil
+    end
+
+    func hasLocale(code)
+        return self.locales[code] != nil
+    end
+
+    func setActiveLocale(code)
+        self.activeCode = code
+    end
+
+    func currentLocale()
+        return self.activeCode
+    end
+
+    func listLocales()
+        var result = Array()
+        FOR code, data IN self.locales DO
+            result:push(code)
+        END
+        result:sort(func(a, b) return a < b end)
+        return result
+    end
+
+    -- Interpolates {placeholder} tokens in `template` against `params`
+    -- (a plain table of paramName -> value; values are stringified via
+    -- tostring). A placeholder with no matching param is left in the
+    -- output untouched (rather than silently vanishing), so a missing
+    -- interpolation is easy to spot during testing/QA.
+    func _interpolate(template, params)
+        if params == nil then return template end
+        var out = ""
+        var n = strlen(template)
+        var i = 1
+        WHILE i <= n DO
+            var c = strsub(template, i, i)
+            if c == "{" then
+                var closePos = loc_findFrom(template, "}", i + 1)
+                if closePos == nil then
+                    out = out .. strsub(template, i, n)
+                    i = n + 1
+                else
+                    var key = strsub(template, i + 1, closePos - 1)
+                    var val = params[key]
+                    if val != nil then
+                        out = out .. tostring(val)
+                    else
+                        out = out .. strsub(template, i, closePos)
+                    end
+                    i = closePos + 1
+                end
+            else
+                out = out .. c
+                i += 1
+            end
+        END
+        return out
+    end
+
+    -- Looks up `key` in the active locale, falling back to
+    -- self.fallbackCode's locale if the active one doesn't define it
+    -- (or the active locale isn't registered at all), and finally to
+    -- `self.missingKeyFormat` (itself interpolated with {key}) if
+    -- neither has it. `params` (optional) fills in any {placeholder}
+    -- tokens in the resolved template.
+    func get(key, params)
+        var template = self:_resolveTemplate(key)
+        if template == nil then
+            return self:_interpolate(self.missingKeyFormat, {key = key})
+        end
+        return self:_interpolate(template, params)
+    end
+
+    func _resolveTemplate(key)
+        var active = self.locales[self.activeCode]
+        if active != nil and active:has(key) then
+            return active.strings[key]
+        end
+        var fallback = self.locales[self.fallbackCode]
+        if fallback != nil and fallback:has(key) then
+            return fallback.strings[key]
+        end
+        return nil
+    end
+
+    -- Like :get(), but for count-sensitive strings registered via
+    -- LocaleData:setPlural(). `params` is optional extra
+    -- interpolation data merged with {count} (count is always made
+    -- available as a param automatically, so callers don't need to
+    -- pass it twice).
+    func getPlural(key, count, params)
+        var forms = self:_resolvePluralForms(key)
+        if forms == nil then
+            return self:_interpolate(self.missingKeyFormat, {key = key})
+        end
+
+        var localeForRule = self.locales[self.activeCode]
+        if localeForRule == nil or not localeForRule:hasPlural(key) then
+            localeForRule = self.locales[self.fallbackCode]
+        end
+        var rule = loc_defaultPluralRule
+        if localeForRule != nil and localeForRule.pluralRule != nil then
+            rule = localeForRule.pluralRule
+        end
+
+        var category = rule(count)
+        var template = forms[category]
+        if template == nil then
+            template = forms["other"]
+        end
+        if template == nil then
+            return self:_interpolate(self.missingKeyFormat, {key = key})
+        end
+
+        var merged = {}
+        if params != nil then
+            FOR k, v IN params DO
+                merged[k] = v
+            END
+        end
+        merged["count"] = count
+
+        return self:_interpolate(template, merged)
+    end
+
+    func _resolvePluralForms(key)
+        var active = self.locales[self.activeCode]
+        if active != nil and active:hasPlural(key) then
+            return active.pluralStrings[key]
+        end
+        var fallback = self.locales[self.fallbackCode]
+        if fallback != nil and fallback:hasPlural(key) then
+            return fallback.pluralStrings[key]
+        end
+        return nil
+    end
+
+    func hasKey(key)
+        return self:_resolveTemplate(key) != nil
+    end
+end
+
+func loc_findFrom(s, needle, fromIdx)
+    var n = strlen(s)
+    var i = fromIdx
+    WHILE i <= n DO
+        if strsub(s, i, i) == needle then return i end
+        i += 1
+    END
+    return nil
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func loc_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func loc_run_tests()
+    PRINT "=== utils/localization.lpp self-tests ==="
+
+    var en = LocaleData("en")
+    en:set("greeting", "Hello, {name}!")
+    en:set("farewell", "Goodbye")
+    en:setPlural("item_count", {one = "{count} item", other = "{count} items"})
+
+    var fr = LocaleData("fr")
+    fr:set("greeting", "Bonjour, {name} !")
+    -- deliberately missing "farewell" -- should fall back to English
+
+    var loc = Localization("en")
+    loc:registerLocale(en)
+    loc:registerLocale(fr)
+
+    -- Test 1: basic key lookup with no interpolation needed
+    loc:setActiveLocale("en")
+    loc_check("basic key lookup returns the registered string",
+        loc:get("farewell") == "Goodbye")
+
+    -- Test 2: single-placeholder interpolation
+    loc_check("single placeholder is interpolated",
+        loc:get("greeting", {name = "Sam"}) == "Hello, Sam!")
+
+    -- Test 3: switching active locale changes lookup results
+    loc:setActiveLocale("fr")
+    loc_check("switching active locale changes the resolved string",
+        loc:get("greeting", {name = "Sam"}) == "Bonjour, Sam !")
+
+    -- Test 4: missing key in the active locale falls back to the fallback locale
+    loc_check("a key missing from the active locale falls back correctly",
+        loc:get("farewell") == "Goodbye")
+
+    -- Test 5: a key missing from every registered locale returns the missing-marker
+    loc_check("a key missing everywhere returns the missing-key marker",
+        loc:get("no_such_key") == "[[missing:no_such_key]]")
+
+    -- Test 6: switching back to en restores the English string
+    loc:setActiveLocale("en")
+    loc_check("switching back to en resolves en's own string",
+        loc:get("greeting", {name = "Ana"}) == "Hello, Ana!")
+
+    -- Test 7: an unregistered active locale silently falls back
+    var loc2 = Localization("en")
+    loc2:registerLocale(en)
+    loc2:setActiveLocale("de")  -- never registered
+    loc_check("an unregistered active locale falls back to the fallback locale",
+        loc2:get("farewell") == "Goodbye")
+
+    -- Test 8: a placeholder with no matching param is left untouched
+    loc_check("an unmatched placeholder is left in the output as-is",
+        loc:get("greeting", {}) == "Hello, {name}!")
+
+    -- Test 9: multiple distinct placeholders in one template
+    var multi = LocaleData("en2")
+    multi:set("intro", "{greeting}, {name} the {title}!")
+    var loc3 = Localization("en2")
+    loc3:registerLocale(multi)
+    loc_check("multiple distinct placeholders all interpolate correctly",
+        loc3:get("intro", {greeting = "Hi", name = "Rex", title = "Brave"}) ==
+        "Hi, Rex the Brave!")
+
+    -- Test 10: getPlural with count=1 selects the "one" form
+    loc:setActiveLocale("en")
+    loc_check("getPlural with count=1 selects the singular form",
+        loc:getPlural("item_count", 1) == "1 item")
+
+    -- Test 11: getPlural with count>1 selects the "other" form
+    loc_check("getPlural with count=5 selects the plural form",
+        loc:getPlural("item_count", 5) == "5 items")
+
+    -- Test 12: getPlural with count=0 also selects "other" (default English rule)
+    loc_check("getPlural with count=0 selects the plural form under the default rule",
+        loc:getPlural("item_count", 0) == "0 items")
+
+    -- Test 13: getPlural falls back across locales just like get() does
+    loc:setActiveLocale("fr")  -- fr has no plural forms registered for item_count
+    loc_check("getPlural falls back to the fallback locale's plural forms",
+        loc:getPlural("item_count", 3) == "3 items")
+
+    -- Test 14: getPlural on a completely unregistered key returns the missing-marker
+    loc_check("getPlural on a missing key returns the missing-key marker",
+        loc:getPlural("no_such_plural_key", 2) == "[[missing:no_such_plural_key]]")
+
+    -- Test 15: a custom pluralRule is honored (e.g. a 3-category toy rule)
+    var customLocale = LocaleData("toy")
+    customLocale.pluralRule = func(count)
+        if count == 0 then return "zero" end
+        if count == 1 then return "one" end
+        return "other"
+    end
+    customLocale:setPlural("apples", {zero = "no apples", one = "one apple", other = "{count} apples"})
+    var loc4 = Localization("toy")
+    loc4:registerLocale(customLocale)
+    loc_check("a custom pluralRule's 'zero' category is honored",
+        loc4:getPlural("apples", 0) == "no apples")
+    loc_check("a custom pluralRule's 'one' category is honored",
+        loc4:getPlural("apples", 1) == "one apple")
+    loc_check("a custom pluralRule's 'other' category is honored",
+        loc4:getPlural("apples", 7) == "7 apples")
+
+    -- Test 16: hasKey / hasLocale
+    loc:setActiveLocale("en")
+    loc_check("hasKey true for a present key", loc:hasKey("greeting"))
+    loc_check("hasKey false for an absent key", not loc:hasKey("nope"))
+    loc_check("hasLocale true for a registered locale", loc:hasLocale("fr"))
+    loc_check("hasLocale false for an unregistered locale", not loc:hasLocale("jp"))
+
+    -- Test 17: listLocales returns every registered code, sorted
+    var codes = loc:listLocales()
+    loc_check("listLocales returns every registered locale code",
+        codes:len() == 2 and codes:get(1) == "en" and codes:get(2) == "fr")
+
+    -- Test 18: removeLocale actually removes it
+    loc:removeLocale("fr")
+    loc_check("removeLocale removes the locale from lookup",
+        not loc:hasLocale("fr"))
+
+    -- Test 19: registering the same locale code twice overwrites the old one
+    var enV1 = LocaleData("en3")
+    enV1:set("msg", "version 1")
+    var enV2 = LocaleData("en3")
+    enV2:set("msg", "version 2")
+    var loc5 = Localization("en3")
+    loc5:registerLocale(enV1)
+    loc5:registerLocale(enV2)
+    loc_check("re-registering the same locale code overwrites the previous data",
+        loc5:get("msg") == "version 2")
+
+    -- Test 20: numeric params are stringified via tostring
+    var numLoc = LocaleData("num")
+    numLoc:set("score_msg", "Score: {score}")
+    var loc6 = Localization("num")
+    loc6:registerLocale(numLoc)
+    loc_check("numeric interpolation params are stringified correctly",
+        loc6:get("score_msg", {score = 42}) == "Score: 42")
+
+    PRINT "=== All utils/localization.lpp tests passed ==="
+end
+
+if __MAIN__ then loc_run_tests() end

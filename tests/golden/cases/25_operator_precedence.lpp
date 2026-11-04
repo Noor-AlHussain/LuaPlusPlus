@@ -1,0 +1,20 @@
+var a = 4 + 5
+PRINT a
+
+var b = 20 - 10 - 3
+PRINT b
+
+var c = 1 + 2 * 2
+PRINT c
+
+var d = 2^3^2
+PRINT d
+
+var e = 1 < 2 and 3 < 4
+PRINT e
+
+var f = 1 < 2 and 3 > 4
+PRINT f
+
+var g = 1 > 2 or 3 < 4
+PRINT g

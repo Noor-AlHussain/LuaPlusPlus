@@ -1,0 +1,5 @@
+error[LPP1002]: unexpected ':' (a method call is written obj:name() with no space after the colon; a spaced ':' only separates a ternary's branches: c ? a : b) (got ':')
+ --> <case>:5:9
+  |
+5 | PRINT k : get()
+  |         ^

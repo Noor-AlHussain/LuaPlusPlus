@@ -1,0 +1,10 @@
+-- expect: LPP1005 line=5
+-- expect: LPP1005 line=7
+-- expect: LPP1005 line=9
+var first = 1
+var = 2
+PRINT first
+var = 3
+PRINT "between"
+var = 4
+PRINT "done"

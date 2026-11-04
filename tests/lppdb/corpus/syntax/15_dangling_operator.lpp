@@ -1,0 +1,3 @@
+-- expect: LPP1003 line=2-3
+var x = 1 +
+var y = 2

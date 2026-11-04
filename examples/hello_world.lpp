@@ -1,0 +1,9 @@
+-- Lua++ Hello World
+-- Copyright 2025-2026 Noor AlHussain -- MIT License
+
+PRINT "Hello, Lua++!"
+Print("Welcome to Lua++ Game Framework")
+pRiNt "Flexible syntax works!"
+
+var name = "Game Developer"
+PRINT(f"Hello, {name}!")

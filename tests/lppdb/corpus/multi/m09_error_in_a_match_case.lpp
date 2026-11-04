@@ -1,0 +1,13 @@
+-- expect: LPP1005 line=8
+-- expect: LPP1005 line=13
+var x = 2
+match x
+  case 1
+    PRINT "one"
+  case 2
+    var = 5
+    PRINT "two"
+  default
+    PRINT "other"
+end
+var = 6

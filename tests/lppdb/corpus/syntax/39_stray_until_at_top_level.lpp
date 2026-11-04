@@ -1,0 +1,3 @@
+-- expect: LPP1007 line=3
+var x = 1
+until x

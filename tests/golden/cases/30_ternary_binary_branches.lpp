@@ -1,0 +1,8 @@
+var a = 10
+var b = 20
+var hot = true
+var cold = false
+PRINT hot ? a + 1 : b - 1
+PRINT cold ? a + 1 : b - 1
+PRINT hot ? 0 : b
+PRINT cold ? 0 : b

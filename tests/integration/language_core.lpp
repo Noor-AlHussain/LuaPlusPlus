@@ -1,0 +1,142 @@
+-- tests/integration/language_core.lpp
+--
+-- End-to-end smoke test of core Lua++ control flow, OOP, and
+-- expression syntax, run through the *actual* lua++ binary (parse ->
+-- transpiler2 -> LuaJIT execution). Unlike tests/unit/, this catches
+-- bugs in the full pipeline including the LuaJIT runtime preamble
+-- (e.g. ArrayList) that unit tests don't exercise.
+--
+-- Convention: every check uses assert(); a non-zero process exit
+-- means failure, which is all CTest needs.
+
+-- ── Arithmetic & operators ─────────────────────────────────────────
+assert(2 + 3 == 5, "addition")
+assert(2 * 3 == 6, "multiplication")
+assert(10 - 4 == 6, "subtraction")
+assert(not false == true, "logical not")
+assert((5 > 3) == true, "comparison")
+assert((1 > 9 ? "a" : "b") == "b", "ternary picks false branch")
+assert((9 > 1 ? "a" : "b") == "a", "ternary picks true branch")
+assert((nil ?? "fallback") == "fallback", "null coalescing")
+assert(10 // 3 == 3, "floor division")
+assert(-7 // 2 == -4, "floor division rounds toward negative infinity")
+
+-- ── Control flow ────────────────────────────────────────────────────
+var sum = 0
+FOR i = 1, 100 DO
+    sum = sum + i
+END
+assert(sum == 5050, "FOR loop sum 1..100")
+
+var n = 5
+var fact = 1
+WHILE n > 0 DO
+    fact = fact * n
+    n = n - 1
+END
+assert(fact == 120, "WHILE loop factorial")
+
+func classify(x)
+    IF x > 0 THEN
+        return "positive"
+    ELSEIF x < 0 THEN
+        return "negative"
+    ELSE
+        return "zero"
+    END
+end
+assert(classify(5) == "positive", "if/elseif/else positive")
+assert(classify(-5) == "negative", "if/elseif/else negative")
+assert(classify(0) == "zero", "if/elseif/else zero")
+
+func matchClassify(x)
+    MATCH x
+        CASE 1 return "one"
+        CASE 2 return "two"
+        DEFAULT return "other"
+    END
+end
+assert(matchClassify(1) == "one", "match case 1")
+assert(matchClassify(2) == "two", "match case 2")
+assert(matchClassify(99) == "other", "match default")
+
+var loop_count = 0
+FOR i = 1, 10 DO
+    IF i == 5 THEN continue END
+    IF i == 8 THEN break END
+    loop_count = loop_count + 1
+END
+assert(loop_count == 6, "for loop with continue and break") -- 1,2,3,4,6,7
+
+-- ── Functions & recursion ───────────────────────────────────────────
+func fib(k)
+    IF k < 2 THEN return k END
+    return fib(k - 1) + fib(k - 2)
+end
+assert(fib(10) == 55, "recursive fibonacci")
+
+var add = func(a, b) return a + b end
+assert(add(3, 4) == 7, "lambda function")
+
+-- ── OOP: classes, inheritance, static, callable shorthand ──────────
+Class Animal
+    var name = "?"
+    func init(n) self.name = n end
+    func speak() return self.name .. " makes a sound" end
+end
+
+Class Dog extends Animal
+    func speak() return self.name .. " barks" end
+end
+
+var rex = new Dog("Rex")
+assert(rex:speak() == "Rex barks", "inheritance overrides method")
+
+var generic = new Animal("Cat")
+assert(generic:speak() == "Cat makes a sound", "base class method")
+
+Class Counter
+    static var total = 0
+    static func increment()
+        Counter.total = Counter.total + 1
+        return Counter.total
+    end
+end
+assert(Counter.increment() == 1, "static method + field, call 1")
+assert(Counter.increment() == 2, "static method + field, call 2")
+
+Class Point
+    var x = 0
+    var y = 0
+    func init(px, py) self.x = px; self.y = py end
+end
+var p = Point(1, 2)  -- callable shorthand, no `new`
+assert(p.x == 1 and p.y == 2, "class callable without 'new'")
+
+-- ── String interpolation ────────────────────────────────────────────
+var who = "Lua++"
+assert(f"hello {who}!" == "hello Lua++!", "f-string interpolation")
+
+-- ── ArrayList runtime ────────────────────────────────────────────────
+var al = ArrayList()
+al:push(10)
+al:push(20)
+al:push(30)
+assert(al.size == 3, "ArrayList size")
+assert(al:sum() == 60, "ArrayList sum")
+
+var doubled_sum = 0
+al:forEach(func(v, i) doubled_sum = doubled_sum + v * 2 end)
+assert(doubled_sum == 120, "ArrayList forEach")
+
+-- ── Reserved words as identifiers ───────────────────────────────────
+func getOrDefault(key, default)
+    IF key == nil THEN return default END
+    return key
+end
+assert(getOrDefault(nil, 42) == 42, "reserved word 'default' as param name")
+
+var t = {repeat = true, done = false}
+assert(t["repeat"] == true, "reserved word as table key")
+
+PRINT "language_core.lpp: all assertions passed"

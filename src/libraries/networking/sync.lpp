@@ -1,0 +1,502 @@
+-- Lua++ Network Sync Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 07 -- networking/sync.lpp
+-- Game state synchronization, lobby, multiplayer
+
+-- ============================================================
+-- NETWORK ENTITY -- synchronized game object
+-- ============================================================
+
+Class NetEntity
+    var netId       = 0
+    var ownerId     = 0
+    var x           = 0
+    var y           = 0
+    var vx          = 0
+    var vy          = 0
+    var angle       = 0
+    var state       = nil
+    var dirty       = false
+    var lastSync    = 0
+    var syncRate    = 20        -- syncs per second
+    var interpolate = true
+    var predicted   = false
+
+    func init(nid, owner)
+        self.netId   = nid   ?? 0
+        self.ownerId = owner ?? 0
+        self.state   = {}
+        self.dirty   = false
+    end
+
+    func setPosition(nx, ny)
+        IF self.x != nx or self.y != ny THEN
+            self.x     = nx
+            self.y     = ny
+            self.dirty = true
+        END
+        return self
+    end
+
+    func setVelocity(nvx, nvy)
+        self.vx    = nvx
+        self.vy    = nvy
+        self.dirty = true
+        return self
+    end
+
+    func setState(key, value)
+        self.state[key] = value
+        self.dirty      = true
+        return self
+    end
+
+    func getState(key)
+        return self.state[key]
+    end
+
+    func serialize()
+        return {
+            id    = self.netId,
+            owner = self.ownerId,
+            x     = self.x,
+            y     = self.y,
+            vx    = self.vx,
+            vy    = self.vy,
+            angle = self.angle
+        }
+    end
+
+    func applySnapshot(snap)
+        IF self.interpolate THEN
+            self.x     = self.x + (snap.x - self.x) * 0.3
+            self.y     = self.y + (snap.y - self.y) * 0.3
+        ELSE
+            self.x = snap.x
+            self.y = snap.y
+        END
+        self.vx    = snap.vx ?? self.vx
+        self.vy    = snap.vy ?? self.vy
+        self.angle = snap.angle ?? self.angle
+        self.dirty = false
+    end
+
+    func isDirty()  return self.dirty   end
+    func clearDirty() self.dirty = false end
+
+    func isOwned(playerId)
+        return self.ownerId == playerId
+    end
+
+    func toString()
+        return f"NetEntity[{self.netId}] owner={self.ownerId} pos=({self.x},{self.y})"
+    end
+end
+
+-- ============================================================
+-- SNAPSHOT -- world state at a point in time
+-- ============================================================
+
+Class Snapshot
+    var tick      = 0
+    var timestamp = 0
+    var entities  = nil
+    var events    = nil
+
+    func init(tick)
+        self.tick      = tick ?? 0
+        self.entities  = {}
+        self.events    = ArrayList()
+    end
+
+    func addEntity(entity)
+        self.entities[entity.netId] = entity.serialize()
+    end
+
+    func getEntity(netId)
+        return self.entities[netId]
+    end
+
+    func addEvent(evt)
+        self.events.push(evt)
+    end
+
+    func entityCount()
+        var count = 0
+        FOR k, v IN self.entities DO
+            count += 1
+        END
+        return count
+    end
+
+    func toString()
+        return f"Snapshot[tick={self.tick}]"
+    end
+end
+
+-- ============================================================
+-- SNAPSHOT BUFFER -- lag compensation
+-- ============================================================
+
+Class SnapshotBuffer
+    var buffer    = nil
+    var maxSize   = 32
+    var head      = 0
+
+    func init(size)
+        self.maxSize = size ?? 32
+        self.buffer  = ArrayList()
+    end
+
+    func push(snap)
+        self.buffer.push(snap)
+        IF self.buffer.size > self.maxSize THEN
+            self.buffer.skip(1)
+        END
+    end
+
+    func getAt(tick)
+        FOR i = 1, self.buffer.size DO
+            var s = self.buffer.get(i)
+            IF s.tick == tick THEN return s END
+        END
+        return nil
+    end
+
+    func getLatest()
+        IF self.buffer.isEmpty() THEN return nil END
+        return self.buffer.last()
+    end
+
+    func interpolate(tick)
+        var before = nil
+        var after  = nil
+        FOR i = 1, self.buffer.size DO
+            var s = self.buffer.get(i)
+            IF s.tick <= tick THEN before = s END
+            IF s.tick >= tick and after == nil THEN after = s END
+        END
+        IF before == nil THEN return after END
+        IF after  == nil THEN return before END
+        IF before.tick == after.tick THEN return before END
+        var t = (tick - before.tick) / (after.tick - before.tick)
+        var result = Snapshot()
+        result.init(tick)
+        -- interpolate between snapshots
+        FOR k, v IN before.entities DO
+            var va = after.entities[k]
+            IF va != nil THEN
+                result.entities[k] = {
+                    x = v.x + (va.x - v.x) * t,
+                    y = v.y + (va.y - v.y) * t
+                }
+            ELSE
+                result.entities[k] = v
+            END
+        END
+        return result
+    end
+
+    func size() return self.buffer.size end
+
+    func toString()
+        return f"SnapshotBuffer[size={self.size()}]"
+    end
+end
+
+-- ============================================================
+-- PLAYER SLOT -- connected player in lobby/game
+-- ============================================================
+
+Class PlayerSlot
+    var id       = 0
+    var name     = "Player"
+    var ready    = false
+    var ping     = 0
+    var score    = 0
+    var team     = 0
+    var spectator = false
+    var connected = true
+    var isHost   = false
+    var data     = nil
+
+    func init(pid, pname)
+        self.id   = pid   ?? 0
+        self.name = pname ?? "Player"
+        self.data = {}
+        self.ready = false
+    end
+
+    func setReady(r)    self.ready    = r  return self end
+    func setTeam(t)     self.team     = t  return self end
+    func setPing(p)     self.ping     = p  return self end
+    func setScore(s)    self.score    = s  return self end
+    func setSpectator(s) self.spectator = s return self end
+    func setHost(h)     self.isHost   = h  return self end
+
+    func toString()
+        return f"Player[{self.id}] {self.name} ready={self.ready} ping={self.ping}"
+    end
+end
+
+-- ============================================================
+-- LOBBY -- pre-game room management
+-- ============================================================
+
+Class Lobby
+    var id          = 0
+    var name        = "Game Room"
+    var maxPlayers  = 8
+    var minPlayers  = 2
+    var players     = nil
+    var state       = "waiting"   -- waiting, countdown, ingame, ended
+    var host        = nil
+    var password    = ""
+    var isPublic    = true
+    var gameMode    = "default"
+    var map         = "default"
+    var countdown   = 10
+    var countdownTimer = 0
+    var onPlayerJoin  = nil
+    var onPlayerLeave = nil
+    var onGameStart   = nil
+    var onStateChange = nil
+    var settings    = nil
+
+    func init(lobbyName, maxP)
+        self.name       = lobbyName ?? "Game Room"
+        self.maxPlayers = maxP      ?? 8
+        self.players    = ArrayList()
+        self.state      = "waiting"
+        self.settings   = {}
+    end
+
+    func addPlayer(player)
+        IF self.players.size >= self.maxPlayers THEN return false END
+        IF self.state != "waiting" THEN return false END
+        IF self.players.size == 0 THEN
+            player.setHost(true)
+            self.host = player
+        END
+        self.players.push(player)
+        IF self.onPlayerJoin != nil THEN
+            self.onPlayerJoin(player, self)
+        END
+        return true
+    end
+
+    func removePlayer(player)
+        self.players.remove(player)
+        IF self.onPlayerLeave != nil THEN
+            self.onPlayerLeave(player, self)
+        END
+        -- reassign host
+        IF player.isHost and not self.players.isEmpty() THEN
+            var newHost = self.players.first()
+            newHost.setHost(true)
+            self.host = newHost
+        END
+        -- check if empty
+        IF self.players.isEmpty() THEN
+            self.state = "ended"
+        END
+    end
+
+    func getPlayer(pid)
+        FOR i = 1, self.players.size DO
+            var p = self.players.get(i)
+            IF p.id == pid THEN return p END
+        END
+        return nil
+    end
+
+    func allReady()
+        IF self.players.size < self.minPlayers THEN return false END
+        FOR i = 1, self.players.size DO
+            IF not self.players.get(i).ready THEN return false END
+        END
+        return true
+    end
+
+    func startCountdown()
+        IF not self.allReady() THEN return false END
+        self.state          = "countdown"
+        self.countdownTimer = self.countdown
+        self.notifyStateChange()
+        return true
+    end
+
+    func startGame()
+        self.state = "ingame"
+        self.notifyStateChange()
+        IF self.onGameStart != nil THEN
+            self.onGameStart(self)
+        END
+        return true
+    end
+
+    func endGame()
+        self.state = "ended"
+        self.notifyStateChange()
+    end
+
+    func notifyStateChange()
+        IF self.onStateChange != nil THEN
+            self.onStateChange(self.state, self)
+        END
+    end
+
+    func update(dt)
+        IF self.state == "countdown" THEN
+            self.countdownTimer = self.countdownTimer - dt
+            IF self.countdownTimer <= 0 THEN
+                self.startGame()
+            END
+        END
+    end
+
+    func broadcast(packet, connection)
+        FOR i = 1, self.players.size DO
+            -- send to each player's connection
+        END
+    end
+
+    func playerCount()  return self.players.size end
+    func isFull()       return self.players.size >= self.maxPlayers end
+    func isEmpty()      return self.players.isEmpty() end
+    func isWaiting()    return self.state == "waiting" end
+    func isIngame()     return self.state == "ingame" end
+
+    func setGameMode(mode)  self.gameMode = mode   return self end
+    func setMap(mapName)    self.map      = mapName return self end
+    func setPassword(pass)
+        self.password = pass
+        self.isPublic = strlen(pass) == 0
+        return self
+    end
+    func setMinPlayers(n)   self.minPlayers = n    return self end
+    func setCountdown(n)    self.countdown  = n    return self end
+
+    func setOnPlayerJoin(fn)  self.onPlayerJoin  = fn return self end
+    func setOnPlayerLeave(fn) self.onPlayerLeave = fn return self end
+    func setOnGameStart(fn)   self.onGameStart   = fn return self end
+    func setOnStateChange(fn) self.onStateChange = fn return self end
+
+    func toString()
+        return f"Lobby[{self.name}] {self.playerCount()}/{self.maxPlayers} state={self.state}"
+    end
+end
+
+-- ============================================================
+-- MULTIPLAYER SYNC MANAGER
+-- ============================================================
+
+Class SyncManager
+    var entities      = nil
+    var snapshots     = nil
+    var localPlayerId = 0
+    var tick          = 0
+    var tickRate      = 60
+    var syncInterval  = 0
+    var syncTimer     = 0
+    var connection    = nil
+    var rtt           = 0
+    var clockOffset   = 0
+
+    func init(playerId, tickRate)
+        self.entities      = {}
+        self.snapshots     = SnapshotBuffer()
+        self.snapshots.init(64)
+        self.localPlayerId = playerId ?? 0
+        self.tickRate      = tickRate ?? 60
+        self.syncInterval  = 1 / self.tickRate
+        self.tick          = 0
+    end
+
+    func registerEntity(entity)
+        self.entities[entity.netId] = entity
+        return self
+    end
+
+    func unregisterEntity(netId)
+        self.entities[netId] = nil
+        return self
+    end
+
+    func getEntity(netId)
+        return self.entities[netId]
+    end
+
+    func createSnapshot()
+        var snap = Snapshot()
+        snap.init(self.tick)
+        FOR id, entity IN self.entities DO
+            snap.addEntity(entity)
+        END
+        return snap
+    end
+
+    func applySnapshot(snap)
+        FOR id, data IN snap.entities DO
+            var entity = self.entities[id]
+            IF entity != nil THEN
+                IF not entity.isOwned(self.localPlayerId) THEN
+                    entity.applySnapshot(data)
+                END
+            END
+        END
+    end
+
+    func update(dt)
+        self.tick      += 1
+        self.syncTimer += dt
+
+        IF self.syncTimer >= self.syncInterval THEN
+            self.syncTimer = 0
+            var snap = self.createSnapshot()
+            self.snapshots.push(snap)
+            -- send dirty entities to server
+            FOR id, entity IN self.entities DO
+                IF entity.isDirty() and entity.isOwned(self.localPlayerId) THEN
+                    self.sendEntityUpdate(entity)
+                    entity.clearDirty()
+                END
+            END
+        END
+    end
+
+    func sendEntityUpdate(entity)
+        IF self.connection == nil THEN return END
+        var pkt = Packet()
+        pkt.init("entity_update", entity.serialize())
+        pkt.setSender(self.localPlayerId)
+        self.connection.send(pkt)
+    end
+
+    func receiveUpdate(packet)
+        IF packet.type == "entity_update" THEN
+            var data   = packet.payload
+            var entity = self.entities[data.id]
+            IF entity != nil THEN
+                IF not entity.isOwned(self.localPlayerId) THEN
+                    entity.applySnapshot(data)
+                END
+            END
+        END
+    end
+
+    func setConnection(conn)
+        self.connection = conn
+        return self
+    end
+
+    func entityCount()
+        var count = 0
+        FOR k, v IN self.entities DO count += 1 END
+        return count
+    end
+
+    func toString()
+        return f"SyncManager[tick={self.tick} entities={self.entityCount()}]"
+    end
+end

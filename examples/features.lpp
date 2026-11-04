@@ -1,0 +1,66 @@
+-- features.lpp: one line of output for each thing the README promises
+Class Vec2
+    var x = 0
+    var y = 0
+
+    func init(x, y)
+        self.x = x
+        self.y = y
+    end
+
+    func length2()
+        return self.x * self.x + self.y * self.y
+    end
+end
+
+Class Counter
+    static var total = 0
+    static func increment()
+        Counter.total = Counter.total + 1
+        return Counter.total
+    end
+end
+
+Class Animal
+    var name = "animal"
+
+    func init(n)
+        self.name = n
+    end
+
+    func speak()
+        return f"{self.name} makes a sound"
+    end
+end
+
+Class Dog extends Animal
+    func speak()
+        return f"{self.name} barks"
+    end
+end
+
+func double(n)
+    return n * 2
+end
+
+var v = Vec2(3, 4)                              -- Vec2() is Vec2.new()
+PRINT v:length2()
+PRINT Counter.increment()
+PRINT Counter.increment()
+PRINT Dog("Rex"):speak()                        -- inheritance and an f-string
+
+var player = { stats = { hp = 70 } }
+var nobody = nil
+PRINT player?.stats?.hp                         -- safe navigation
+PRINT nobody?.stats ?? "no stats"               -- ?. then ??
+var deep = { a = { b = { c = "found" } } }
+PRINT deep?.a?.b?.c                             -- a chain three deep
+PRINT deep?.a?.b?.c ?? "none"                   -- ?? keeps a value that is there
+PRINT 21 |> double                              -- pipeline
+
+var score = 85
+PRINT score >= 90 ? "A" : score >= 80 ? "B" : "C"
+PRINT IF score > 50 THEN "pass" ELSE "fail" END
+
+var off = false
+PRINT true ? off : "fallback"                   -- a false first branch is still the answer

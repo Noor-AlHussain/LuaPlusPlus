@@ -1,0 +1,7 @@
+var a = 3
+var b = 4
+var hyp = (a * a + b * b)
+PRINT hyp
+var w = (a + b)
+print(w)
+PRINT (a * 2)

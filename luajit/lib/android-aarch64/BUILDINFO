@@ -1,0 +1,10 @@
+platform:  android-aarch64
+luajit:    LuaJIT 2.1.1774638290
+snapshot:  1774638290
+compiler:  clang version 21.1.8
+target:    aarch64-unknown-linux-android30
+built on:  Linux aarch64
+built at:  2026-10-30T20:21:02Z
+make args: BUILDMODE=static 
+self-test: Linux arm64
+objects:   70

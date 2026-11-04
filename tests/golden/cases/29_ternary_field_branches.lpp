@@ -1,0 +1,5 @@
+var o = {x = 1, y = 2}
+var hot = true
+var cold = false
+PRINT hot ? o.x : o.y
+PRINT cold ? o.x : o.y

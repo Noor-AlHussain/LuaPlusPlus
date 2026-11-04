@@ -1,0 +1,7 @@
+-- expect: LPP0008 line=4
+-- expect: LPP1005 line=5
+-- expect: LPP0008 line=6
+var a = 1 $
+var = 2
+var b = 3 `
+PRINT a

@@ -1,0 +1,535 @@
+-- graphics/ui_framework.lpp
+-- Lua++ UI Framework
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 14
+
+Class UIStyle
+  var bg_color={r=0.15,g=0.15,b=0.20,a=1.0}
+  var border_color={r=0.40,g=0.40,b=0.55,a=1.0}
+  var text_color={r=1.0,g=1.0,b=1.0,a=1.0}
+  var accent_color={r=0.3,g=0.6,b=1.0,a=1.0}
+  var hover_color={r=0.25,g=0.25,b=0.35,a=1.0}
+  var pressed_color={r=0.10,g=0.10,b=0.15,a=1.0}
+  var disabled_color={r=0.40,g=0.40,b=0.40,a=0.6}
+  var border_width=1.0; var corner_radius=4.0; var padding=8.0
+  var font_size=14.0; var font_family="default"; var animation_speed=8.0
+  constructor() end
+  func clone()
+    var s=UIStyle.new()
+    s.border_width=self.border_width; s.corner_radius=self.corner_radius
+    s.padding=self.padding; s.font_size=self.font_size
+    s.animation_speed=self.animation_speed; return s
+  end
+  func dark()
+    self.bg_color={r=0.10,g=0.10,b=0.12,a=1.0}
+    self.text_color={r=0.95,g=0.95,b=0.95,a=1.0}
+    self.accent_color={r=0.20,g=0.60,b=1.00,a=1.0}; return self
+  end
+  func light()
+    self.bg_color={r=0.95,g=0.95,b=0.97,a=1.0}
+    self.text_color={r=0.10,g=0.10,b=0.15,a=1.0}
+    self.accent_color={r=0.10,g=0.40,b=0.90,a=1.0}; return self
+  end
+  func game()
+    self.bg_color={r=0.05,g=0.05,b=0.10,a=0.9}
+    self.border_color={r=0.60,g=0.40,b=0.10,a=1.0}
+    self.text_color={r=1.00,g=0.90,b=0.70,a=1.0}
+    self.accent_color={r=1.00,g=0.70,b=0.00,a=1.0}; return self
+  end
+end
+
+Class Layout
+  var type="none"; var gap=4.0; var padding=0.0; var align="start"; var cols=2
+  constructor(layout_type) self.type=layout_type or "none" end
+  func apply(parent, children)
+    if self.type=="none" then return end
+    var x=parent.x+self.padding; var y=parent.y+self.padding
+    var avw=parent.w-self.padding*2; var avh=parent.h-self.padding*2
+    if self.type=="vertical" then
+      FOR i=1,children:len() DO
+        var ch=children:get(i); if not ch.visible then goto skip_v end
+        ch.x=x; ch.y=y
+        if self.align=="stretch" then ch.w=avw end
+        y=y+ch.h+self.gap
+        ::skip_v::
+      END
+    elseif self.type=="horizontal" then
+      FOR i=1,children:len() DO
+        var ch=children:get(i); if not ch.visible then goto skip_h end
+        ch.x=x; ch.y=y
+        if self.align=="stretch" then ch.h=avh end
+        x=x+ch.w+self.gap
+        ::skip_h::
+      END
+    elseif self.type=="grid" then
+      var col=0; var row_h=0; var sx=x
+      FOR i=1,children:len() DO
+        var ch=children:get(i); ch.x=x; ch.y=y
+        if ch.h>row_h then row_h=ch.h end
+        x=x+ch.w+self.gap; col+=1
+        if col>=self.cols then col=0; x=sx; y=y+row_h+self.gap; row_h=0 end
+      END
+    end
+  end
+end
+
+Class Widget
+  var id=0; var name=""; var x=0.0; var y=0.0; var w=100.0; var h=30.0
+  var visible=true; var enabled=true; var focused=false; var hovered=false; var pressed=false
+  var dirty=true; var style=nil; var parent=nil; var children=nil; var layout=nil
+  var tooltip=""; var z_order=0; var alpha=1.0
+  var on_click=nil; var on_hover=nil; var on_focus=nil; var on_blur=nil; var on_change=nil
+  var user_data=nil; var _manager=nil
+  constructor(name)
+    self.name=name or "Widget"; self.style=UIStyle.new(); self.children=Array()
+  end
+  func setPos(x,y)    self.x=x; self.y=y; self.dirty=true; return self end
+  func setSize(w,h)   self.w=w; self.h=h; self.dirty=true; return self end
+  func setBounds(x,y,w,h) self.x=x;self.y=y;self.w=w;self.h=h;self.dirty=true;return self end
+  func center(pw,ph) self.x=(pw-self.w)/2; self.y=(ph-self.h)/2; return self end
+  func add(child)
+    child.parent=self; child._manager=self._manager; child.style=self.style
+    self.children:push(child); self.dirty=true; return child
+  end
+  func remove(child)
+    FOR i=1,self.children:len() DO
+      if self.children:get(i)==child then self.children:remove(i); child.parent=nil; self.dirty=true; return true end
+    END; return false
+  end
+  func removeAll() self.children:forEach(func(c) c.parent=nil end); self.children:clear(); self.dirty=true end
+  func childCount() return self.children:len() end
+  func findById(id)
+    if self.id==id then return self end
+    FOR i=1,self.children:len() DO var f=self.children:get(i):findById(id); if f then return f end END
+    return nil
+  end
+  func findByName(name)
+    if self.name==name then return self end
+    FOR i=1,self.children:len() DO var f=self.children:get(i):findByName(name); if f then return f end END
+    return nil
+  end
+  func containsPoint(px,py) return px>=self.x and px<=self.x+self.w and py>=self.y and py<=self.y+self.h end
+  func hitTest(px,py)
+    if not self.visible then return nil end
+    FOR i=self.children:len(),1,-1 DO var h=self.children:get(i):hitTest(px,py); if h then return h end END
+    if self:containsPoint(px,py) then return self end; return nil
+  end
+  func show()    self.visible=true;  self.dirty=true end
+  func hide()    self.visible=false; self.dirty=true end
+  func enable()  self.enabled=true;  self.dirty=true end
+  func disable() self.enabled=false; self.dirty=true end
+  func focus()   self.focused=true;  if self.on_focus then self.on_focus(self) end; self.dirty=true end
+  func blur()    self.focused=false; if self.on_blur  then self.on_blur(self)  end; self.dirty=true end
+  func onClick(fn)  self.on_click=fn;  return self end
+  func onHover(fn)  self.on_hover=fn;  return self end
+  func onFocus(fn)  self.on_focus=fn;  return self end
+  func onBlur(fn)   self.on_blur=fn;   return self end
+  func onChange(fn) self.on_change=fn; return self end
+  func _onMouseEnter()
+    if not self.enabled then return end
+    self.hovered=true; if self.on_hover then self.on_hover(self,true) end; self.dirty=true
+  end
+  func _onMouseLeave()
+    self.hovered=false; self.pressed=false
+    if self.on_hover then self.on_hover(self,false) end; self.dirty=true
+  end
+  func _onMouseDown(mx,my)
+    if not self.enabled then return false end
+    self.pressed=true; self.dirty=true; return true
+  end
+  func _onMouseUp(mx,my)
+    if not self.enabled then return false end
+    if self.pressed and self:containsPoint(mx,my) then
+      self.pressed=false; self.dirty=true
+      if self.on_click then self.on_click(self,mx,my) end; return true
+    end; self.pressed=false; self.dirty=true; return false
+  end
+  func _onKeyDown(key)
+    if not self.enabled or not self.focused then return false end
+    if key=="return" or key=="space" then if self.on_click then self.on_click(self,0,0) end; return true end
+    return false
+  end
+  func update(dt)
+    if not self.visible then return end
+    if self.layout then self.layout:apply(self,self.children) end
+    self.children:forEach(func(c) c:update(dt) end)
+  end
+  func render(renderer)
+    if not self.visible then return end; self:_draw(renderer)
+    var sorted=Array(); self.children:forEach(func(c) sorted:push(c) end)
+    sorted:sort(func(a,b) return a.z_order<b.z_order end)
+    sorted:forEach(func(c) c:render(renderer) end)
+  end
+  func _draw(renderer) if renderer then renderer(self) end end
+  func summary() return f"Widget[{self.name}] ({self.x},{self.y}) {self.w}x{self.h}" end
+end
+
+Class Label extends Widget
+  var text=""; var align="left"; var auto_size=true
+  constructor(text)
+    self.name="Label"; self.text=text or ""; self.style=UIStyle.new(); self.children=Array()
+    self.w=strlen(self.text)*8.0; self.h=20.0; self.enabled=false
+  end
+  func setText(t) self.text=t; if self.auto_size then self.w=strlen(t)*8.0 end; self.dirty=true; return self end
+  func setAlign(a) self.align=a; return self end
+  func _draw(renderer) if renderer then renderer(self,{type="label",text=self.text}) end end
+end
+
+Class Button extends Widget
+  var text=""; var icon=nil; var toggle=false; var toggled=false
+  constructor(text)
+    self.name="Button"; self.text=text or "Button"; self.style=UIStyle.new()
+    self.children=Array(); self.w=120.0; self.h=32.0
+  end
+  func setText(t) self.text=t; self.dirty=true; return self end
+  func setToggle(on) self.toggle=on; return self end
+  func _onMouseUp(mx,my)
+    if not self.enabled then return false end
+    if self.pressed and self:containsPoint(mx,my) then
+      self.pressed=false
+      if self.toggle then
+        self.toggled=not self.toggled
+        if self.on_change then self.on_change(self,self.toggled) end
+      end
+      if self.on_click then self.on_click(self,mx,my) end
+      self.dirty=true; return true
+    end; self.pressed=false; self.dirty=true; return false
+  end
+  func _draw(renderer)
+    var state="normal"
+    if not self.enabled then state="disabled"
+    elseif self.pressed then state="pressed"
+    elseif self.hovered then state="hover"
+    elseif self.toggled then state="toggled" end
+    if renderer then renderer(self,{type="button",text=self.text,state=state}) end
+  end
+end
+
+Class Panel extends Widget
+  var scrollable=false; var scroll_x=0.0; var scroll_y=0.0; var bg_visible=true
+  constructor(name)
+    self.name=name or "Panel"; self.style=UIStyle.new(); self.children=Array()
+    self.w=200.0; self.h=150.0
+  end
+  func setLayout(ltype,gap)
+    var l=Layout.new(ltype); if gap then l.gap=gap end; self.layout=l; return self
+  end
+  func _draw(renderer) if self.bg_visible and renderer then renderer(self,{type="panel"}) end end
+end
+
+Class Slider extends Widget
+  var value=0.0; var min_val=0.0; var max_val=1.0; var step=0.0; var vertical=false
+  constructor(min_v,max_v)
+    self.name="Slider"; self.style=UIStyle.new(); self.children=Array()
+    self.min_val=min_v or 0.0; self.max_val=max_v or 1.0
+    self.value=self.min_val; self.w=200.0; self.h=20.0
+  end
+  func setValue(v)
+    var c=clamp(v,self.min_val,self.max_val)
+    if self.step>0 then c=floor(c/self.step)*self.step end
+    if c~=self.value then self.value=c; if self.on_change then self.on_change(self,self.value) end; self.dirty=true end
+    return self
+  end
+  func setRange(a,b) self.min_val=a; self.max_val=b; self:setValue(clamp(self.value,a,b)); return self end
+  func normalize()
+    if self.max_val==self.min_val then return 0 end
+    return (self.value-self.min_val)/(self.max_val-self.min_val)
+  end
+  func _onMouseDown(mx,my)
+    if not self.enabled then return false end; self.pressed=true
+    var t=(mx-self.x)/max(self.w,1)
+    self:setValue(lerp(self.min_val,self.max_val,clamp(t,0,1))); return true
+  end
+  func _draw(renderer)
+    if renderer then renderer(self,{type="slider",value=self.value,normalized=self:normalize()}) end
+  end
+end
+
+Class Checkbox extends Widget
+  var checked=false; var text=""
+  constructor(text,checked)
+    self.name="Checkbox"; self.text=text or ""; self.checked=checked or false
+    self.style=UIStyle.new(); self.children=Array(); self.w=150.0; self.h=24.0
+  end
+  func setChecked(v)
+    self.checked=v; if self.on_change then self.on_change(self,v) end; self.dirty=true; return self
+  end
+  func toggle() self:setChecked(not self.checked); return self end
+  func _onMouseUp(mx,my)
+    if not self.enabled then return false end
+    if self.pressed and self:containsPoint(mx,my) then
+      self:toggle(); if self.on_click then self.on_click(self,mx,my) end; self.pressed=false; return true
+    end; self.pressed=false; return false
+  end
+  func _draw(renderer)
+    if renderer then renderer(self,{type="checkbox",checked=self.checked,text=self.text}) end
+  end
+end
+
+Class ProgressBar extends Widget
+  var value=0.0; var max_val=100.0; var animated=true; var display_v=0.0
+  constructor(max_v)
+    self.name="ProgressBar"; self.style=UIStyle.new(); self.children=Array()
+    self.max_val=max_v or 100.0; self.w=200.0; self.h=16.0
+  end
+  func setValue(v) self.value=clamp(v,0,self.max_val); self.dirty=true; return self end
+  func setPercent(p) self:setValue(p/100.0*self.max_val); return self end
+  func normalize() return self.max_val>0 and (self.value/self.max_val) or 0 end
+  func update(dt)
+    if self.animated then
+      self.display_v=lerp(self.display_v,self:normalize(),self.style.animation_speed*dt)
+    else self.display_v=self:normalize() end
+    self.children:forEach(func(c) c:update(dt) end)
+  end
+  func _draw(renderer)
+    if renderer then renderer(self,{type="progressbar",value=self.value,normalized=self.display_v}) end
+  end
+  func summary() return f"ProgressBar[{self.value}/{self.max_val}]" end
+end
+
+Class TextInput extends Widget
+  var text=""; var placeholder=""; var max_length=256; var cursor_pos=0; var password=false
+  constructor(placeholder)
+    self.name="TextInput"; self.placeholder=placeholder or ""; self.style=UIStyle.new()
+    self.children=Array(); self.w=200.0; self.h=28.0
+  end
+  func setText(t)
+    self.text=strsub(t,1,self.max_length); self.cursor_pos=strlen(self.text)
+    if self.on_change then self.on_change(self,self.text) end; self.dirty=true; return self
+  end
+  func getText() return self.text end
+  func clear() self:setText(""); return self end
+  func append(ch)
+    if strlen(self.text)>=self.max_length then return self end
+    self.text=strsub(self.text,1,self.cursor_pos)..ch..strsub(self.text,self.cursor_pos+1)
+    self.cursor_pos+=1; if self.on_change then self.on_change(self,self.text) end; self.dirty=true; return self
+  end
+  func backspace()
+    if self.cursor_pos>0 then
+      self.text=strsub(self.text,1,self.cursor_pos-1)..strsub(self.text,self.cursor_pos+1)
+      self.cursor_pos-=1; if self.on_change then self.on_change(self,self.text) end; self.dirty=true
+    end; return self
+  end
+  func moveCursor(d) self.cursor_pos=clamp(self.cursor_pos+d,0,strlen(self.text)); self.dirty=true; return self end
+  func _onKeyDown(key)
+    if not self.focused then return false end
+    if key=="backspace" then self:backspace(); return true end
+    if key=="left" then self:moveCursor(-1); return true end
+    if key=="right" then self:moveCursor(1); return true end
+    if key=="return" and self.on_click then self.on_click(self,0,0); return true end
+    return false
+  end
+  func _draw(renderer)
+    var dt=self.password and strrep("*",strlen(self.text)) or self.text
+    if renderer then renderer(self,{type="textinput",text=dt,placeholder=self.placeholder,cursor=self.cursor_pos}) end
+  end
+end
+
+Class ListView extends Widget
+  var items=nil; var selected=-1; var item_h=28.0; var scroll_y=0.0; var on_select=nil
+  constructor()
+    self.name="ListView"; self.style=UIStyle.new(); self.children=Array()
+    self.items=Array(); self.w=200.0; self.h=200.0
+  end
+  func addItem(text,data)
+    self.items:push({text=text,data=data,idx=self.items:len()+1}); self.dirty=true; return self
+  end
+  func removeItem(idx)
+    if idx>=1 and idx<=self.items:len() then
+      self.items:remove(idx); if self.selected==idx then self.selected=-1 end; self.dirty=true
+    end; return self
+  end
+  func clearItems() self.items:clear(); self.selected=-1; self.dirty=true; return self end
+  func select(idx)
+    if idx>=1 and idx<=self.items:len() then
+      self.selected=idx
+      if self.on_select then self.on_select(self,idx,self.items:get(idx)) end
+      if self.on_change then self.on_change(self,idx) end; self.dirty=true
+    end; return self
+  end
+  func getSelected() if self.selected<1 then return nil end; return self.items:get(self.selected) end
+  func itemCount() return self.items:len() end
+  func onSelect(fn) self.on_select=fn; return self end
+  func _onMouseDown(mx,my)
+    if not self.enabled then return false end
+    var rel_y=my-self.y+self.scroll_y; var idx=floor(rel_y/self.item_h)+1
+    if idx>=1 and idx<=self.items:len() then self:select(idx) end
+    self.pressed=true; return true
+  end
+  func _draw(renderer)
+    if renderer then renderer(self,{type="listview",items=self.items,selected=self.selected}) end
+  end
+  func summary() return f"ListView[{self.name}] items={self:itemCount()} sel={self.selected}" end
+end
+
+Class UIManager
+  var root=nil; var focused=nil; var hovered=nil; var next_id=1; var style=nil
+  var viewport_w=800.0; var viewport_h=600.0; var modals=nil; var draw_calls=0; var render_fn=nil
+  constructor(w,h)
+    self.viewport_w=w or 800.0; self.viewport_h=h or 600.0
+    self.style=UIStyle.new()
+    self.root=Panel.new("root")
+    self.root.x=0; self.root.y=0; self.root.w=self.viewport_w; self.root.h=self.viewport_h
+    self.root.bg_visible=false; self.root._manager=self
+    self.modals=Array()
+  end
+  func _nextId() var id=self.next_id; self.next_id+=1; return id end
+  func _assignId(widget) widget.id=self:_nextId(); widget._manager=self; widget.style=self.style; return widget end
+  func label(text)        return self:_assignId(Label.new(text)) end
+  func button(text)       return self:_assignId(Button.new(text)) end
+  func panel(name)        return self:_assignId(Panel.new(name)) end
+  func slider(a,b)        return self:_assignId(Slider.new(a,b)) end
+  func checkbox(text,ch)  return self:_assignId(Checkbox.new(text,ch)) end
+  func progressbar(max_v) return self:_assignId(ProgressBar.new(max_v)) end
+  func textinput(ph)      return self:_assignId(TextInput.new(ph)) end
+  func listview()         return self:_assignId(ListView.new()) end
+  func add(widget)    self.root:add(widget); return widget end
+  func remove(widget) self.root:remove(widget) end
+  func find(name)     return self.root:findByName(name) end
+  func findById(id)   return self.root:findById(id) end
+  func processMouseMove(mx,my)
+    var hit=self.root:hitTest(mx,my)
+    if hit~=self.hovered then
+      if self.hovered then self.hovered:_onMouseLeave() end
+      self.hovered=hit; if self.hovered then self.hovered:_onMouseEnter() end
+    end
+  end
+  func processMouseDown(mx,my)
+    var hit=self.root:hitTest(mx,my)
+    if hit then
+      if hit~=self.focused then if self.focused then self.focused:blur() end; self.focused=hit; hit:focus() end
+      hit:_onMouseDown(mx,my)
+    else if self.focused then self.focused:blur() end; self.focused=nil end
+    return hit~=nil
+  end
+  func processMouseUp(mx,my)
+    if self.hovered then return self.hovered:_onMouseUp(mx,my) end; return false
+  end
+  func processKey(key) if self.focused then return self.focused:_onKeyDown(key) end; return false end
+  func processChar(ch)
+    if self.focused and self.focused.append then self.focused:append(ch); return true end; return false
+  end
+  func update(dt) self.root:update(dt); self.modals:forEach(func(m) m:update(dt) end) end
+  func render(render_callback)
+    var fn=render_callback or self.render_fn; self.draw_calls=0
+    self.root:render(func(w,d) self.draw_calls+=1; if fn then fn(w,d) end end)
+    self.modals:forEach(func(m) m:render(func(w,d) self.draw_calls+=1; if fn then fn(w,d) end end) end)
+  end
+  func showModal(panel)
+    panel._manager=self; panel.x=(self.viewport_w-panel.w)/2; panel.y=(self.viewport_h-panel.h)/2
+    self.modals:push(panel); return panel
+  end
+  func closeModal() if self.modals:len()>0 then self.modals:pop() end end
+  func hasModal() return self.modals:len()>0 end
+  func setTheme(t)
+    if t=="dark" then self.style:dark()
+    elseif t=="light" then self.style:light()
+    elseif t=="game" then self.style:game() end
+  end
+  func status()
+    PRINT "=== UIManager Status ==="
+    PRINT f"  Viewport  : {self.viewport_w}x{self.viewport_h}"
+    PRINT f"  Widgets   : {self.root:childCount()}"
+    PRINT f"  Focused   : {self.focused and self.focused.name or 'none'}"
+    PRINT f"  Draw calls: {self.draw_calls}"
+    PRINT "========================"
+  end
+end
+
+-- Island Test
+func ui_test()
+  PRINT "=== UI Framework Island Test (Part 14) ==="
+  var style=UIStyle.new()
+  assert(style.font_size==14.0,f"Expected 14, got {style.font_size}")
+  var s2=style:clone(); assert(s2.font_size==14.0,"Expected clone ok")
+  style:dark(); PRINT "PASS: UIStyle"
+  var layout=Layout.new("vertical"); layout.gap=5.0
+  assert(layout.type=="vertical","Expected vertical"); PRINT "PASS: Layout"
+  var w=Widget.new("test"); w:setBounds(10,20,100,40)
+  assert(w.x==10,"Expected x=10"); assert(w.w==100,"Expected w=100")
+  assert(w:containsPoint(50,30),"Expected inside"); assert(not w:containsPoint(5,30),"Expected outside")
+  PRINT "PASS: Widget bounds+containsPoint"
+  var parent=Widget.new("parent"); parent:setBounds(0,0,300,200)
+  var c1=Widget.new("child1"); c1:setBounds(10,10,50,20)
+  var c2=Widget.new("child2"); c2:setBounds(70,10,50,20)
+  parent:add(c1); parent:add(c2)
+  assert(parent:childCount()==2,f"Expected 2, got {parent:childCount()}")
+  assert(c1.parent==parent,"Expected parent ref")
+  PRINT "PASS: Widget hierarchy"
+  var hit=parent:hitTest(20,15)
+  assert(hit~=nil,"Expected hit"); assert(hit.name=="child1",f"Expected child1, got {hit and hit.name or 'nil'}")
+  hit=parent:hitTest(150,100); assert(hit.name=="parent","Expected parent")
+  PRINT "PASS: hitTest"
+  var found=parent:findByName("child2")
+  assert(found~=nil,"Expected found"); assert(found.name=="child2","Expected child2")
+  PRINT "PASS: findByName"
+  c1:hide(); assert(not c1.visible,"Expected hidden"); c1:show(); PRINT "PASS: show/hide"
+  var click_count=0; var hover_count=0
+  w:onClick(func(s,mx,my) click_count+=1 end); w:onHover(func(s,on) hover_count+=1 end)
+  w:_onMouseEnter(); assert(hover_count==1,f"Expected 1 hover, got {hover_count}")
+  w:_onMouseDown(50,30); w:_onMouseUp(50,30)
+  assert(click_count==1,f"Expected 1 click, got {click_count}"); PRINT "PASS: Widget callbacks"
+  var lbl=Label.new("Hello"); assert(lbl.text=="Hello","Expected text")
+  lbl:setText("Updated"); assert(lbl.text=="Updated","Expected updated"); PRINT "PASS: Label"
+  var btn=Button.new("Click"); var btn_clicks=0
+  btn:onClick(func(b,mx,my) btn_clicks+=1 end)
+  btn:_onMouseDown(0,0); btn:_onMouseUp(60,16)
+  assert(btn_clicks==1,f"Expected 1 click, got {btn_clicks}"); PRINT "PASS: Button"
+  var tbtn=Button.new("Toggle"); tbtn.toggle = true
+  tbtn:_onMouseDown(0,0); tbtn:_onMouseUp(60,16); assert(tbtn.toggled,"Expected toggled")
+  tbtn:_onMouseDown(0,0); tbtn:_onMouseUp(60,16); assert(not tbtn.toggled,"Expected untoggled")
+  PRINT "PASS: Toggle Button"
+  var sl=Slider.new(0,100); sl:setValue(50)
+  assert(sl.value==50,f"Expected 50, got {sl.value}"); sl:setValue(150); assert(sl.value==100,"Expected clamped")
+  assert(sl:normalize()==1.0,"Expected normalize=1"); var changed=false
+  sl:onChange(func(s,v) changed=true end); sl:setValue(25); assert(changed,"Expected onChange")
+  PRINT f"PASS: Slider value={sl.value}"
+  sl:setRange(0,200); sl:setBounds(0,0,200,20); sl:_onMouseDown(100,10)
+  assert(abs(sl.value-100)<5,f"Expected ~100, got {sl.value}"); PRINT f"PASS: Slider drag={sl.value}"
+  var cb=Checkbox.new("Accept",false); assert(not cb.checked,"Expected unchecked")
+  var cb_c=false; cb:onChange(func(c,v) cb_c=true end); cb:setChecked(true)
+  assert(cb.checked,"Expected checked"); assert(cb_c,"Expected onChange"); cb:toggle()
+  assert(not cb.checked,"Expected toggled"); PRINT "PASS: Checkbox"
+  var pb=ProgressBar.new(100); pb:setValue(75)
+  assert(pb.value==75,f"Expected 75, got {pb.value}"); assert(abs(pb:normalize()-0.75)<0.01,"Expected 0.75")
+  pb:setPercent(50); assert(abs(pb.value-50)<0.01,"Expected 50%"); PRINT "PASS: ProgressBar"
+  var ti=TextInput.new("Placeholder"); assert(ti.placeholder=="Placeholder","Expected ph")
+  ti:setText("Hello"); assert(ti.text=="Hello","Expected Hello")
+  ti:append("!"); assert(ti.text=="Hello!","Expected Hello!")
+  ti:backspace(); assert(ti.text=="Hello","Expected Hello after backspace")
+  ti:clear(); assert(ti.text=="","Expected empty"); PRINT "PASS: TextInput"
+  var lv=ListView.new(); lv:addItem("Item 1",{id=1}); lv:addItem("Item 2",{id=2}); lv:addItem("Item 3",{id=3})
+  assert(lv:itemCount()==3,f"Expected 3, got {lv:itemCount()}")
+  var sel_data=nil; lv:onSelect(func(l,idx,item) sel_data=item end); lv:select(2)
+  assert(lv.selected==2,f"Expected 2, got {lv.selected}"); assert(sel_data~=nil,"Expected callback")
+  assert(sel_data.data.id==2,f"Expected id=2, got {sel_data.data.id}")
+  lv:removeItem(2); assert(lv:itemCount()==2,"Expected 2 after remove"); PRINT "PASS: ListView"
+  var ui=UIManager.new(800,600); assert(ui.root~=nil,"Expected root")
+  var btn2=ui:button("Start"); btn2:setPos(100,100); ui:add(btn2)
+  assert(ui.root:childCount()==1,f"Expected 1, got {ui.root:childCount()}")
+  var lbl2=ui:label("Score"); lbl2:setPos(10,10); ui:add(lbl2)
+  var f_btn=ui:find("Button"); assert(f_btn~=nil,"Expected button found"); PRINT "PASS: UIManager add/find"
+  var ui_clicks=0; btn2:onClick(func(b,mx,my) ui_clicks+=1 end)
+  btn2:setBounds(100,100,120,32)
+  ui:processMouseMove(150,116); assert(ui.hovered==btn2,f"Expected btn2 hovered, got {ui.hovered and ui.hovered.name or 'nil'}")
+  ui:processMouseDown(150,116); ui:processMouseUp(150,116)
+  assert(ui_clicks==1,f"Expected 1 click, got {ui_clicks}"); PRINT "PASS: UIManager input routing"
+  var renders=0; ui:update(0.016)
+  ui:render(func(widget,data) renders+=1 end)
+  assert(renders>0,f"Expected renders>0, got {renders}"); PRINT f"PASS: UIManager render {renders} calls"
+  var cont=ui:panel("container"); cont:setBounds(10,50,300,200); cont:setLayout("vertical",5)
+  FOR i=1,4 DO var b=ui:button(f"B{i}"); b:setSize(280,30); cont:add(b) END; ui:add(cont)
+  cont:update(0.016)
+  var b1=cont.children:get(1); var b2=cont.children:get(2)
+  assert(b2.y>b1.y,f"Expected vertical stack: b1.y={b1.y} b2.y={b2.y}"); PRINT f"PASS: Vertical layout"
+  var modal=ui:panel("modal"); modal:setSize(300,200); ui:showModal(modal)
+  assert(ui:hasModal(),"Expected modal"); ui:closeModal(); assert(not ui:hasModal(),"Expected closed")
+  PRINT "PASS: Modal"
+  var pb2=ui:progressbar(100); pb2:setValue(80); pb2.display_v=0.0
+  FOR i=1,10 DO pb2:update(0.016) END
+  assert(pb2.display_v>0,f"Expected animated, got {pb2.display_v}"); PRINT "PASS: ProgressBar animation"
+  ui:status()
+  PRINT "=== All UI Framework tests passed ==="
+end
+
+if __MAIN__ then ui_test() end

@@ -1,0 +1,1220 @@
+-- graphics/camera.lpp
+-- Lua++ Camera System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 16
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * Closures must only capture GLOBAL vars (not locals from returned functions)
+-- * Static().field crashes → store in var first
+--
+-- Classes:
+--   Camera2D           -- 2D camera: pan, zoom, rotate, viewport
+--   ScreenShake        -- trauma-based screen shake effect
+--   CameraController   -- smooth follow, lerp, deadzone, rails
+--   Viewport2D         -- screen↔world coordinate mapping
+--   CameraStack        -- stack of cameras (push/pop)
+--   CameraPath         -- camera follows a spline path
+--   CameraZone         -- trigger zone that snaps/tweens camera
+--   CameraRig          -- composite: Camera2D + Controller + Shake
+
+-- ============================================================
+-- MATH HELPERS
+-- ============================================================
+
+var CAM_PI      = 3.14159265358979
+var CAM_EPSILON = 0.000001
+
+func cam_lerp(a, b, t)
+  return a + (b - a) * t
+end
+
+func cam_clamp(v, lo, hi)
+  if v < lo then return lo end
+  if v > hi then return hi end
+  return v
+end
+
+func cam_abs(v)
+  if v < 0 then return -v end
+  return v
+end
+
+func cam_sign(v)
+  if v > 0 then return 1 end
+  if v < 0 then return -1 end
+  return 0
+end
+
+func cam_smoothstep(t)
+  t = cam_clamp(t, 0, 1)
+  return t * t * (3 - 2 * t)
+end
+
+func cam_dist2(ax, ay, bx, by)
+  var dx = bx - ax
+  var dy = by - ay
+  return sqrt(dx * dx + dy * dy)
+end
+
+-- ============================================================
+-- CAMERA 2D
+-- Core 2D camera with position, zoom, and rotation
+-- ============================================================
+
+Class Camera2D
+  var pos_x      = 0.0
+  var pos_y      = 0.0
+  var zoom       = 1.0
+  var rotation   = 0.0
+  var offset_x   = 0.0
+  var offset_y   = 0.0
+  var near_clip  = -1.0
+  var far_clip   = 1.0
+  var name       = "cam"
+  var enabled    = true
+
+  func init(cam_name)
+    self.name      = cam_name ?? "cam"
+    self.pos_x     = 0.0
+    self.pos_y     = 0.0
+    self.zoom      = 1.0
+    self.rotation  = 0.0
+    self.offset_x  = 0.0
+    self.offset_y  = 0.0
+    self.near_clip = -1.0
+    self.far_clip  = 1.0
+    self.enabled   = true
+  end
+
+  -- Move camera by delta
+  func translate(dx, dy)
+    self.pos_x += dx
+    self.pos_y += dy
+  end
+
+  -- Set exact position
+  func setPosition(px, py)
+    self.pos_x = px
+    self.pos_y = py
+  end
+
+  -- Zoom relative (multiply)
+  func zoomBy(factor)
+    self.zoom *= factor
+    if self.zoom < CAM_EPSILON then self.zoom = CAM_EPSILON end
+  end
+
+  -- Set absolute zoom
+  func setZoom(z)
+    self.zoom = z
+    if self.zoom < CAM_EPSILON then self.zoom = CAM_EPSILON end
+  end
+
+  -- Rotate camera
+  func rotateBy(delta)
+    self.rotation += delta
+  end
+
+  func setRotation(r)
+    self.rotation = r
+  end
+
+  -- Center offset (typically half screen size)
+  func setOffset(ox, oy)
+    self.offset_x = ox
+    self.offset_y = oy
+  end
+
+  -- World → Screen coordinate transform
+  func worldToScreen(wx, wy)
+    local dx = wx - self.pos_x
+    local dy = wy - self.pos_y
+    local ca = cos(-self.rotation)
+    local sa = sin(-self.rotation)
+    local rx = (ca * dx - sa * dy) * self.zoom + self.offset_x
+    local ry = (sa * dx + ca * dy) * self.zoom + self.offset_y
+    return {x = rx, y = ry}
+  end
+
+  -- Screen → World coordinate transform
+  func screenToWorld(sx, sy)
+    local dx = (sx - self.offset_x) / self.zoom
+    local dy = (sy - self.offset_y) / self.zoom
+    local ca = cos(self.rotation)
+    local sa = sin(self.rotation)
+    return {x = ca * dx - sa * dy + self.pos_x,
+            y = sa * dx + ca * dy + self.pos_y}
+  end
+
+  -- Get visible world rectangle
+  func getViewRect(screen_w, screen_h)
+    local half_w = (screen_w ?? 800) * 0.5 / self.zoom
+    local half_h = (screen_h ?? 600) * 0.5 / self.zoom
+    return {x = self.pos_x - half_w,
+            y = self.pos_y - half_h,
+            w = half_w * 2,
+            h = half_h * 2}
+  end
+
+  -- Check if world point is visible
+  func isVisible(wx, wy, screen_w, screen_h)
+    local vr = self:getViewRect(screen_w, screen_h)
+    return wx >= vr.x and wx <= vr.x + vr.w
+       and wy >= vr.y and wy <= vr.y + vr.h
+  end
+
+  -- Snap to integer pixels (eliminates sub-pixel jitter)
+  func snapToPixels()
+    self.pos_x = floor(self.pos_x + 0.5)
+    self.pos_y = floor(self.pos_y + 0.5)
+  end
+
+  func getPosition()
+    return {x = self.pos_x, y = self.pos_y}
+  end
+
+  func getZoom()
+    return self.zoom
+  end
+
+  func getRotation()
+    return self.rotation
+  end
+
+  func reset()
+    self.pos_x    = 0.0
+    self.pos_y    = 0.0
+    self.zoom     = 1.0
+    self.rotation = 0.0
+  end
+
+  func lerp(other, t)
+    var r = Camera2D()
+    r:init(self.name .. "_lerp")
+    r.pos_x    = cam_lerp(self.pos_x, other.pos_x, t)
+    r.pos_y    = cam_lerp(self.pos_y, other.pos_y, t)
+    r.zoom     = cam_lerp(self.zoom,  other.zoom,  t)
+    r.rotation = cam_lerp(self.rotation, other.rotation, t)
+    return r
+  end
+
+  func dump()
+    PRINT f"Camera2D '{self.name}': pos=({self.pos_x},{self.pos_y}) zoom={self.zoom} rot={self.rotation}"
+  end
+end
+
+-- ============================================================
+-- SCREEN SHAKE
+-- Trauma-based screen shake (popular game-feel technique)
+-- trauma in [0..1]; shake = trauma^2; decays over time
+-- ============================================================
+
+Class ScreenShake
+  var trauma     = 0.0
+  var decay      = 2.0
+  var max_offset = 20.0
+  var max_roll   = 0.05
+  var offset_x   = 0.0
+  var offset_y   = 0.0
+  var roll       = 0.0
+  var seed       = 1.0
+  var enabled    = true
+
+  func init(max_off, max_r, decay_rate)
+    self.trauma     = 0.0
+    self.decay      = decay_rate ?? 2.0
+    self.max_offset = max_off    ?? 20.0
+    self.max_roll   = max_r      ?? 0.05
+    self.offset_x   = 0.0
+    self.offset_y   = 0.0
+    self.roll       = 0.0
+    self.seed       = 1.0
+    self.enabled    = true
+  end
+
+  func addTrauma(amount)
+    self.trauma += amount
+    if self.trauma > 1 then self.trauma = 1 end
+  end
+
+  func setTrauma(amount)
+    self.trauma = cam_clamp(amount, 0, 1)
+  end
+
+  func update(dt)
+    if self.enabled == false then
+      self.offset_x = 0
+      self.offset_y = 0
+      self.roll     = 0
+      return
+    end
+    if self.trauma <= 0 then
+      self.trauma   = 0
+      self.offset_x = 0
+      self.offset_y = 0
+      self.roll     = 0
+      return
+    end
+    self.trauma -= self.decay * dt
+    if self.trauma < 0 then self.trauma = 0 end
+    var shake    = self.trauma * self.trauma
+    self.seed   += dt * 50
+    -- Pseudo-random offsets using sin with different frequencies
+    self.offset_x = self.max_offset * shake * sin(self.seed * 1.1)
+    self.offset_y = self.max_offset * shake * sin(self.seed * 1.3 + 100)
+    self.roll     = self.max_roll   * shake * sin(self.seed * 0.9 + 200)
+  end
+
+  func applyToCamera(cam)
+    cam.pos_x    += self.offset_x
+    cam.pos_y    += self.offset_y
+    cam.rotation += self.roll
+  end
+
+  func isShaking()
+    return self.trauma > CAM_EPSILON
+  end
+
+  func getTrauma()
+    return self.trauma
+  end
+
+  func getOffset()
+    return {x = self.offset_x, y = self.offset_y}
+  end
+
+  func enable()
+    self.enabled = true
+  end
+
+  func disable()
+    self.enabled = false
+    self.offset_x = 0
+    self.offset_y = 0
+    self.roll     = 0
+  end
+
+  func dump()
+    PRINT f"ScreenShake: trauma={self.trauma} offset=({self.offset_x},{self.offset_y})"
+  end
+end
+
+-- ============================================================
+-- VIEWPORT 2D
+-- Maps world coordinates to screen pixels
+-- ============================================================
+
+Class Viewport2D
+  var screen_w  = 800
+  var screen_h  = 600
+  var world_x   = 0.0
+  var world_y   = 0.0
+  var world_w   = 800.0
+  var world_h   = 600.0
+  var flip_y    = false
+
+  func init(sw, sh, ww, wh)
+    self.screen_w = sw ?? 800
+    self.screen_h = sh ?? 600
+    self.world_x  = 0.0
+    self.world_y  = 0.0
+    self.world_w  = ww ?? 800.0
+    self.world_h  = wh ?? 600.0
+    self.flip_y   = false
+  end
+
+  func worldToScreen(wx, wy)
+    var sx = (wx - self.world_x) / self.world_w * self.screen_w
+    var sy = (wy - self.world_y) / self.world_h * self.screen_h
+    if self.flip_y then sy = self.screen_h - sy end
+    return {x = sx, y = sy}
+  end
+
+  func screenToWorld(sx, sy)
+    var sy2 = sy
+    if self.flip_y then sy2 = self.screen_h - sy end
+    var wx = self.world_x + sx  / self.screen_w * self.world_w
+    var wy = self.world_y + sy2 / self.screen_h * self.world_h
+    return {x = wx, y = wy}
+  end
+
+  func contains(sx, sy)
+    return sx >= 0 and sx <= self.screen_w
+       and sy >= 0 and sy <= self.screen_h
+  end
+
+  func setWorldBounds(wx, wy, ww, wh)
+    self.world_x = wx
+    self.world_y = wy
+    self.world_w = ww
+    self.world_h = wh
+  end
+
+  func getAspectRatio()
+    if self.screen_h == 0 then return 1 end
+    return self.screen_w / self.screen_h
+  end
+
+  func getWorldAspect()
+    if self.world_h == 0 then return 1 end
+    return self.world_w / self.world_h
+  end
+
+  func worldSizeToScreen(ww, wh)
+    return {x = ww / self.world_w * self.screen_w,
+            y = wh / self.world_h * self.screen_h}
+  end
+
+  func screenSizeToWorld(sw, sh)
+    return {x = sw / self.screen_w * self.world_w,
+            y = sh / self.screen_h * self.world_h}
+  end
+
+  func dump()
+    PRINT f"Viewport2D: screen={self.screen_w}x{self.screen_h} world={self.world_w}x{self.world_h}"
+  end
+end
+
+-- ============================================================
+-- CAMERA CONTROLLER
+-- Smooth follow with lerp, deadzone, and bounds clamping
+-- ============================================================
+
+Class CameraController
+  var camera       = nil
+  var target_x     = 0.0
+  var target_y     = 0.0
+  var follow_lerp  = 5.0
+  var zoom_lerp    = 3.0
+  var target_zoom  = 1.0
+  var dead_x       = 0.0
+  var dead_y       = 0.0
+  var use_deadzone = false
+  var use_bounds   = false
+  var bounds_x     = 0.0
+  var bounds_y     = 0.0
+  var bounds_w     = 0.0
+  var bounds_h     = 0.0
+  var look_ahead_x = 0.0
+  var look_ahead_y = 0.0
+  var look_strength = 0.3
+  var prev_target_x = 0.0
+  var prev_target_y = 0.0
+
+  func init(cam)
+    self.camera        = cam
+    self.target_x      = 0.0
+    self.target_y      = 0.0
+    self.follow_lerp   = 5.0
+    self.zoom_lerp     = 3.0
+    self.target_zoom   = 1.0
+    self.dead_x        = 0.0
+    self.dead_y        = 0.0
+    self.use_deadzone  = false
+    self.use_bounds    = false
+    self.look_strength = 0.3
+    self.prev_target_x = 0.0
+    self.prev_target_y = 0.0
+  end
+
+  func setTarget(tx, ty)
+    self.target_x      = tx
+    self.target_y      = ty
+    self.prev_target_x = tx
+    self.prev_target_y = ty
+  end
+
+  func setFollowSpeed(spd)
+    self.follow_lerp = spd ?? 5.0
+  end
+
+  func setZoomTarget(z)
+    self.target_zoom = z ?? 1.0
+  end
+
+  func setDeadzone(dx, dy)
+    self.dead_x       = dx ?? 0
+    self.dead_y       = dy ?? 0
+    self.use_deadzone = true
+  end
+
+  func setBounds(bx, by, bw, bh)
+    self.bounds_x   = bx
+    self.bounds_y   = by
+    self.bounds_w   = bw
+    self.bounds_h   = bh
+    self.use_bounds = true
+  end
+
+  func clearBounds()
+    self.use_bounds = false
+  end
+
+  func update(dt)
+    if self.camera == nil then return end
+    -- Look-ahead: offset based on target velocity
+    var vel_x = self.target_x - self.prev_target_x
+    var vel_y = self.target_y - self.prev_target_y
+    self.look_ahead_x = vel_x * self.look_strength * 60
+    self.look_ahead_y = vel_y * self.look_strength * 60
+    self.prev_target_x = self.target_x
+    self.prev_target_y = self.target_y
+    -- Desired camera position
+    var desired_x = self.target_x + self.look_ahead_x
+    var desired_y = self.target_y + self.look_ahead_y
+    -- Deadzone check
+    if self.use_deadzone then
+      var dx = cam_abs(desired_x - self.camera.pos_x)
+      var dy = cam_abs(desired_y - self.camera.pos_y)
+      if dx <= self.dead_x and dy <= self.dead_y then
+        -- In deadzone: don't move
+        desired_x = self.camera.pos_x
+        desired_y = self.camera.pos_y
+      end
+    end
+    -- Smooth follow
+    var alpha = cam_clamp(self.follow_lerp * dt, 0, 1)
+    self.camera.pos_x = cam_lerp(self.camera.pos_x, desired_x, alpha)
+    self.camera.pos_y = cam_lerp(self.camera.pos_y, desired_y, alpha)
+    -- Smooth zoom
+    var za = cam_clamp(self.zoom_lerp * dt, 0, 1)
+    self.camera.zoom  = cam_lerp(self.camera.zoom, self.target_zoom, za)
+    -- Apply bounds
+    if self.use_bounds then
+      self.camera.pos_x = cam_clamp(self.camera.pos_x,
+                                     self.bounds_x,
+                                     self.bounds_x + self.bounds_w)
+      self.camera.pos_y = cam_clamp(self.camera.pos_y,
+                                     self.bounds_y,
+                                     self.bounds_y + self.bounds_h)
+    end
+  end
+
+  func snapToTarget()
+    if self.camera == nil then return end
+    self.camera.pos_x = self.target_x
+    self.camera.pos_y = self.target_y
+    self.camera.zoom  = self.target_zoom
+  end
+
+  func getDistanceToTarget()
+    if self.camera == nil then return 0 end
+    return cam_dist2(self.camera.pos_x, self.camera.pos_y,
+                     self.target_x, self.target_y)
+  end
+
+  func dump()
+    PRINT f"CameraController: target=({self.target_x},{self.target_y}) lerp={self.follow_lerp}"
+  end
+end
+
+-- ============================================================
+-- CAMERA STACK
+-- Push/pop cameras (e.g., cutscenes override gameplay camera)
+-- ============================================================
+
+Class CameraStack
+  var stack      = nil
+  var stack_size = 0
+
+  func init()
+    self.stack      = Array()
+    self.stack_size = 0
+  end
+
+  func push(cam)
+    push(self.stack, cam)
+    self.stack_size += 1
+  end
+
+  func pop()
+    if self.stack_size == 0 then return nil end
+    var top = self.stack[self.stack_size]
+    var nw  = Array()
+    FOR i = 1, self.stack_size - 1 DO
+      push(nw, self.stack[i])
+    END
+    self.stack      = nw
+    self.stack_size -= 1
+    return top
+  end
+
+  func peek()
+    if self.stack_size == 0 then return nil end
+    return self.stack[self.stack_size]
+  end
+
+  func size()
+    return self.stack_size
+  end
+
+  func isEmpty()
+    return self.stack_size == 0
+  end
+
+  func clear()
+    self.stack      = Array()
+    self.stack_size = 0
+  end
+
+  func getActive()
+    return self:peek()
+  end
+
+  func dump()
+    PRINT f"CameraStack: {self.stack_size} cameras"
+  end
+end
+
+-- ============================================================
+-- CAMERA PATH
+-- Camera follows a sequence of waypoints with easing
+-- ============================================================
+
+Class CameraPath
+  var waypoints   = nil
+  var wp_count    = 0
+  var current     = 1
+  var time        = 0.0
+  var speed       = 100.0
+  var playing     = false
+  var loop        = false
+  var on_complete = nil
+
+  func init()
+    self.waypoints   = Array()
+    self.wp_count    = 0
+    self.current     = 1
+    self.time        = 0.0
+    self.speed       = 100.0
+    self.playing     = false
+    self.loop        = false
+    self.on_complete = nil
+  end
+
+  func addWaypoint(px, py, zoom_val, duration)
+    push(self.waypoints, {x=px, y=py, zoom=zoom_val ?? 1.0, duration=duration ?? 1.0})
+    self.wp_count += 1
+    return self
+  end
+
+  func play()
+    self.playing = true
+    self.current = 1
+    self.time    = 0.0
+  end
+
+  func pause()
+    self.playing = false
+  end
+
+  func stop()
+    self.playing = false
+    self.current = 1
+    self.time    = 0.0
+  end
+
+  func update(dt, cam)
+    if self.playing == false then return end
+    if self.wp_count < 2 then return end
+    var from = self.waypoints[self.current]
+    var to_idx = self.current + 1
+    if to_idx > self.wp_count then
+      if self.loop then
+        to_idx = 1
+      else
+        self.playing = false
+        if self.on_complete ~= nil then self.on_complete() end
+        return
+      end
+    end
+    var to = self.waypoints[to_idx]
+    self.time += dt
+    var dur    = from.duration
+    if dur <= 0 then dur = 0.001 end
+    var t      = cam_clamp(self.time / dur, 0, 1)
+    var ts     = cam_smoothstep(t)
+    if cam ~= nil then
+      cam.pos_x = cam_lerp(from.x, to.x, ts)
+      cam.pos_y = cam_lerp(from.y, to.y, ts)
+      cam.zoom  = cam_lerp(from.zoom, to.zoom, ts)
+    end
+    if self.time >= dur then
+      self.time    = 0.0
+      self.current = to_idx
+      if self.current >= self.wp_count and self.loop == false then
+        self.playing = false
+        if self.on_complete ~= nil then self.on_complete() end
+      end
+    end
+  end
+
+  func isPlaying()
+    return self.playing
+  end
+
+  func getProgress()
+    if self.wp_count <= 1 then return 1.0 end
+    return (self.current - 1) / (self.wp_count - 1)
+  end
+
+  func dump()
+    PRINT f"CameraPath: {self.wp_count} waypoints, playing={self.playing}"
+  end
+end
+
+-- ============================================================
+-- CAMERA ZONE
+-- Rectangular trigger zone that overrides camera target
+-- ============================================================
+
+Class CameraZone
+  var zone_x    = 0.0
+  var zone_y    = 0.0
+  var zone_w    = 100.0
+  var zone_h    = 100.0
+  var target_x  = 0.0
+  var target_y  = 0.0
+  var target_z  = 1.0
+  var priority  = 0
+  var transition = 2.0
+  var enabled   = true
+
+  func init(zx, zy, zw, zh, tx, ty, tz)
+    self.zone_x    = zx ?? 0.0
+    self.zone_y    = zy ?? 0.0
+    self.zone_w    = zw ?? 100.0
+    self.zone_h    = zh ?? 100.0
+    self.target_x  = tx ?? 0.0
+    self.target_y  = ty ?? 0.0
+    self.target_z  = tz ?? 1.0
+    self.priority  = 0
+    self.transition = 2.0
+    self.enabled   = true
+  end
+
+  func contains(px, py)
+    return px >= self.zone_x and px <= self.zone_x + self.zone_w
+       and py >= self.zone_y and py <= self.zone_y + self.zone_h
+  end
+
+  func getTarget()
+    return {x = self.target_x, y = self.target_y, zoom = self.target_z}
+  end
+
+  func setTarget(tx, ty, tz)
+    self.target_x = tx ?? self.target_x
+    self.target_y = ty ?? self.target_y
+    self.target_z = tz ?? self.target_z
+  end
+
+  func setPriority(p)
+    self.priority = p
+  end
+
+  func dump()
+    PRINT f"CameraZone: zone=({self.zone_x},{self.zone_y},{self.zone_w},{self.zone_h}) target=({self.target_x},{self.target_y})"
+  end
+end
+
+-- ============================================================
+-- CAMERA RIG
+-- Composite: Camera2D + Controller + ScreenShake
+-- ============================================================
+
+Class CameraRig
+  var camera     = nil
+  var controller = nil
+  var shake      = nil
+  var name       = "rig"
+  var active     = true
+
+  func init(rig_name)
+    self.name       = rig_name ?? "rig"
+    self.camera     = Camera2D()
+    self.camera:init(rig_name ?? "rig")
+    self.controller = CameraController()
+    self.controller:init(self.camera)
+    self.shake      = ScreenShake()
+    self.shake:init(20, 0.05, 2.0)
+    self.active     = true
+  end
+
+  func setTarget(tx, ty)
+    self.controller:setTarget(tx, ty)
+  end
+
+  func addShake(trauma)
+    self.shake:addTrauma(trauma)
+  end
+
+  func update(dt)
+    if self.active == false then return end
+    self.controller:update(dt)
+    self.shake:update(dt)
+    -- Apply shake on top of smoothed position
+    -- Save pre-shake position
+    var base_x = self.camera.pos_x
+    var base_y = self.camera.pos_y
+    var base_r = self.camera.rotation
+    self.shake:applyToCamera(self.camera)
+    -- Store base for next frame (restore before next controller update)
+    self.camera.pos_x = base_x
+    self.camera.pos_y = base_y
+    self.camera.rotation = base_r
+  end
+
+  func snapToTarget()
+    self.controller:snapToTarget()
+  end
+
+  func worldToScreen(wx, wy)
+    return self.camera:worldToScreen(wx, wy)
+  end
+
+  func screenToWorld(sx, sy)
+    return self.camera:screenToWorld(sx, sy)
+  end
+
+  func setFollowSpeed(spd)
+    self.controller:setFollowSpeed(spd)
+  end
+
+  func setZoom(z)
+    self.camera:setZoom(z)
+    self.controller.target_zoom = z
+  end
+
+  func setBounds(bx, by, bw, bh)
+    self.controller:setBounds(bx, by, bw, bh)
+  end
+
+  func dump()
+    PRINT f"CameraRig '{self.name}':"
+    self.camera:dump()
+    self.shake:dump()
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST -- Run: ./lua++ src/libraries/graphics/camera.lpp
+-- ============================================================
+
+PRINT "=== Camera System Island Test (Part 16) ==="
+PRINT ""
+
+var passed = 0
+var failed = 0
+
+func check(label, cond)
+  if cond then
+    PRINT f"  [PASS] {label}"
+    passed += 1
+  else
+    PRINT f"  [FAIL] {label}"
+    failed += 1
+  end
+end
+
+func approx(a, b)
+  var d = a - b
+  if d < 0 then d = -d end
+  return d < 0.01
+end
+
+-- Test 1: Camera2D basic
+PRINT "-- Camera2D --"
+var cam = Camera2D()
+cam:init("main")
+check("cam init",          cam.pos_x == 0 and cam.pos_y == 0)
+check("cam zoom 1",        cam.zoom == 1)
+check("cam name",          cam.name == "main")
+
+cam:setPosition(100, 200)
+check("cam setPosition",   cam.pos_x == 100 and cam.pos_y == 200)
+
+cam:translate(50, -50)
+check("cam translate",     cam.pos_x == 150 and cam.pos_y == 150)
+
+cam:setZoom(2.0)
+check("cam setZoom",       cam.zoom == 2.0)
+
+cam:zoomBy(0.5)
+check("cam zoomBy",        approx(cam.zoom, 1.0))
+
+cam:setRotation(0.1)
+check("cam setRotation",   approx(cam.rotation, 0.1))
+
+cam:rotateBy(0.2)
+check("cam rotateBy",      approx(cam.rotation, 0.3))
+
+-- Test 2: worldToScreen / screenToWorld
+PRINT ""
+PRINT "-- Camera Transforms --"
+var cam2 = Camera2D()
+cam2:init("t2")
+cam2:setPosition(0, 0)
+cam2:setZoom(1.0)
+cam2:setOffset(400, 300)
+
+var sp = cam2:worldToScreen(0, 0)
+check("world(0,0)->screen offset", approx(sp.x, 400) and approx(sp.y, 300))
+
+var sp2 = cam2:worldToScreen(100, 50)
+check("world(100,50)->screen x",   approx(sp2.x, 500))
+check("world(100,50)->screen y",   approx(sp2.y, 350))
+
+var wp = cam2:screenToWorld(400, 300)
+check("screen(400,300)->world",    approx(wp.x, 0) and approx(wp.y, 0))
+
+var wp2 = cam2:screenToWorld(500, 350)
+check("screen(500,350)->world x",  approx(wp2.x, 100))
+check("screen(500,350)->world y",  approx(wp2.y, 50))
+
+-- Test 3: worldToScreen with zoom
+PRINT ""
+PRINT "-- Camera Zoom Transform --"
+var cam3 = Camera2D()
+cam3:init("zoom_test")
+cam3:setPosition(0, 0)
+cam3:setZoom(2.0)
+cam3:setOffset(0, 0)
+
+var zsp = cam3:worldToScreen(10, 5)
+check("zoom 2x world->screen x",   approx(zsp.x, 20))
+check("zoom 2x world->screen y",   approx(zsp.y, 10))
+
+var zwp = cam3:screenToWorld(20, 10)
+check("zoom 2x screen->world x",   approx(zwp.x, 10))
+check("zoom 2x screen->world y",   approx(zwp.y, 5))
+
+-- Test 4: getViewRect
+PRINT ""
+PRINT "-- View Rect --"
+var cam4 = Camera2D()
+cam4:init("vr")
+cam4:setPosition(400, 300)
+cam4:setZoom(1.0)
+
+var vr = cam4:getViewRect(800, 600)
+check("viewRect x",        approx(vr.x, 0))
+check("viewRect y",        approx(vr.y, 0))
+check("viewRect w",        approx(vr.w, 800))
+check("viewRect h",        approx(vr.h, 600))
+
+-- Test 5: isVisible
+check("cam isVisible in",  cam4:isVisible(400, 300, 800, 600))
+check("cam isVisible out", cam4:isVisible(2000, 2000, 800, 600) == false)
+
+-- Test 6: snapToPixels
+PRINT ""
+PRINT "-- Snap To Pixels --"
+var cam5 = Camera2D()
+cam5:init("snap")
+cam5:setPosition(10.7, 20.3)
+cam5:snapToPixels()
+check("snapToPixels x",    cam5.pos_x == 11)
+check("snapToPixels y",    cam5.pos_y == 20)
+
+-- Test 7: camera lerp
+PRINT ""
+PRINT "-- Camera Lerp --"
+var ca = Camera2D()
+ca:init("a")
+ca:setPosition(0, 0)
+ca:setZoom(1)
+var cb = Camera2D()
+cb:init("b")
+cb:setPosition(100, 200)
+cb:setZoom(2)
+
+var cl = ca:lerp(cb, 0.5)
+check("cam lerp pos x",    approx(cl.pos_x, 50))
+check("cam lerp pos y",    approx(cl.pos_y, 100))
+check("cam lerp zoom",     approx(cl.zoom, 1.5))
+
+-- Test 8: reset
+PRINT ""
+PRINT "-- Camera Reset --"
+cam5:setPosition(999, 888)
+cam5:setZoom(5)
+cam5:reset()
+check("cam reset pos",     cam5.pos_x == 0 and cam5.pos_y == 0)
+check("cam reset zoom",    cam5.zoom == 1)
+
+-- Test 9: ScreenShake
+PRINT ""
+PRINT "-- ScreenShake --"
+var sh = ScreenShake()
+sh:init(20, 0.05, 2.0)
+check("shake no trauma",   sh:isShaking() == false)
+check("shake trauma 0",    approx(sh:getTrauma(), 0))
+
+sh:addTrauma(0.5)
+check("shake has trauma",  sh:isShaking())
+check("shake trauma 0.5",  approx(sh:getTrauma(), 0.5))
+
+sh:addTrauma(0.8)
+check("shake clamped at 1", approx(sh:getTrauma(), 1.0))
+
+sh:update(0.1)
+check("shake decays",      sh:getTrauma() < 1.0)
+
+var off = sh:getOffset()
+check("shake offset not nil", off ~= nil)
+check("shake has offset",     cam_abs(off.x) > 0 or cam_abs(off.y) > 0)
+
+-- Test 10: shake apply to camera
+PRINT ""
+PRINT "-- Shake Apply --"
+var sh_cam = Camera2D()
+sh_cam:init("shaking")
+sh_cam:setPosition(100, 100)
+sh:setTrauma(0.8)
+sh:update(0.016)
+sh:applyToCamera(sh_cam)
+check("shake moved cam",   sh_cam.pos_x ~= 100 or sh_cam.pos_y ~= 100)
+
+sh:disable()
+var sh_cam2 = Camera2D()
+sh_cam2:init("no_shake")
+sh_cam2:setPosition(100, 100)
+sh:update(0.016)
+sh:applyToCamera(sh_cam2)
+check("disabled shake no move", sh_cam2.pos_x == 100 and sh_cam2.pos_y == 100)
+
+-- Test 11: Viewport2D
+PRINT ""
+PRINT "-- Viewport2D --"
+var vp = Viewport2D()
+vp:init(800, 600, 1600, 1200)
+
+check("vp aspect",         approx(vp:getAspectRatio(), 800.0/600.0))
+check("vp world aspect",   approx(vp:getWorldAspect(), 1600.0/1200.0))
+
+var vp_sp = vp:worldToScreen(0, 0)
+check("vp world->screen",  approx(vp_sp.x, 0) and approx(vp_sp.y, 0))
+
+var vp_sp2 = vp:worldToScreen(1600, 1200)
+check("vp far corner",     approx(vp_sp2.x, 800) and approx(vp_sp2.y, 600))
+
+var vp_wp = vp:screenToWorld(400, 300)
+check("vp screen->world",  approx(vp_wp.x, 800) and approx(vp_wp.y, 600))
+
+check("vp contains in",    vp:contains(400, 300))
+check("vp contains out",   vp:contains(900, 300) == false)
+
+var vp_ss = vp:worldSizeToScreen(800, 600)
+check("vp size convert x", approx(vp_ss.x, 400))
+
+-- Test 12: CameraController
+PRINT ""
+PRINT "-- CameraController --"
+var ctrl_cam = Camera2D()
+ctrl_cam:init("ctrl")
+ctrl_cam:setPosition(0, 0)
+
+var ctrl = CameraController()
+ctrl:init(ctrl_cam)
+
+ctrl:setTarget(100, 100)
+ctrl:setFollowSpeed(100)
+ctrl:update(1.0)
+check("ctrl moves toward target x", ctrl_cam.pos_x > 0)
+check("ctrl moves toward target y", ctrl_cam.pos_y > 0)
+
+-- Snap to target
+ctrl:snapToTarget()
+check("ctrl snap x",       approx(ctrl_cam.pos_x, 100))
+check("ctrl snap y",       approx(ctrl_cam.pos_y, 100))
+
+-- Test 13: CameraController deadzone
+PRINT ""
+PRINT "-- CameraController Deadzone --"
+var dz_cam = Camera2D()
+dz_cam:init("dz")
+dz_cam:setPosition(0, 0)
+var dz_ctrl = CameraController()
+dz_ctrl:init(dz_cam)
+dz_ctrl:setDeadzone(50, 50)
+dz_ctrl:setTarget(30, 30)
+dz_ctrl:update(0.016)
+check("deadzone no move",  approx(dz_cam.pos_x, 0) and approx(dz_cam.pos_y, 0))
+
+dz_ctrl:setTarget(100, 100)
+dz_ctrl:update(0.5)
+check("outside deadzone moves", dz_cam.pos_x > 0)
+
+-- Test 14: CameraController bounds
+PRINT ""
+PRINT "-- CameraController Bounds --"
+var bd_cam = Camera2D()
+bd_cam:init("bd")
+bd_cam:setPosition(500, 500)
+var bd_ctrl = CameraController()
+bd_ctrl:init(bd_cam)
+bd_ctrl:setBounds(0, 0, 100, 100)
+bd_ctrl:setTarget(200, 200)
+bd_ctrl:setFollowSpeed(1000)
+bd_ctrl:update(1.0)
+check("bounds clamp x",    bd_cam.pos_x <= 100)
+check("bounds clamp y",    bd_cam.pos_y <= 100)
+
+bd_ctrl:clearBounds()
+bd_ctrl:setTarget(200, 200)
+bd_ctrl:update(1.0)
+check("no bounds unclamped", bd_cam.pos_x > 100)
+
+-- Test 15: CameraStack
+PRINT ""
+PRINT "-- CameraStack --"
+var stk = CameraStack()
+stk:init()
+check("stack empty",       stk:isEmpty())
+check("stack size 0",      stk:size() == 0)
+
+var sc1 = Camera2D()
+sc1:init("s1")
+var sc2 = Camera2D()
+sc2:init("s2")
+var sc3 = Camera2D()
+sc3:init("s3")
+
+stk:push(sc1)
+stk:push(sc2)
+stk:push(sc3)
+check("stack size 3",      stk:size() == 3)
+
+var top = stk:peek()
+check("stack peek s3",     top.name == "s3")
+
+var popped = stk:pop()
+check("stack pop s3",      popped.name == "s3")
+check("stack size 2",      stk:size() == 2)
+
+var active = stk:getActive()
+check("stack active s2",   active.name == "s2")
+
+stk:clear()
+check("stack clear",       stk:isEmpty())
+
+-- Test 16: CameraPath
+PRINT ""
+PRINT "-- CameraPath --"
+var path = CameraPath()
+path:init()
+
+path:addWaypoint(0, 0, 1.0, 1.0)
+path:addWaypoint(100, 50, 1.5, 2.0)
+path:addWaypoint(200, 0, 1.0, 1.0)
+
+check("path wp count",     path.wp_count == 3)
+
+var path_cam = Camera2D()
+path_cam:init("path")
+path:play()
+check("path playing",      path:isPlaying())
+check("path progress 0",   approx(path:getProgress(), 0))
+
+path:update(0.5, path_cam)
+check("path cam moved",    path_cam.pos_x > 0)
+
+path:update(1.0, path_cam)
+path:update(2.5, path_cam)
+check("path completes",    path:isPlaying() == false)
+
+-- Test 17: CameraZone
+PRINT ""
+PRINT "-- CameraZone --"
+var zone = CameraZone()
+zone:init(100, 100, 200, 150, 200, 175, 1.5)
+
+check("zone contains in",   zone:contains(200, 175))
+check("zone contains edge", zone:contains(100, 100))
+check("zone not contains",  zone:contains(50, 50) == false)
+
+var zt = zone:getTarget()
+check("zone target x",      approx(zt.x, 200))
+check("zone target y",      approx(zt.y, 175))
+check("zone target zoom",   approx(zt.zoom, 1.5))
+
+zone:setTarget(300, 250, 2.0)
+var zt2 = zone:getTarget()
+check("zone setTarget",     approx(zt2.x, 300))
+
+-- Test 18: CameraRig
+PRINT ""
+PRINT "-- CameraRig --"
+var rig = CameraRig()
+rig:init("player_rig")
+
+check("rig has camera",     rig.camera ~= nil)
+check("rig has controller", rig.controller ~= nil)
+check("rig has shake",      rig.shake ~= nil)
+
+rig:setTarget(100, 100)
+rig:update(1.0)
+check("rig cam moves",      rig.camera.pos_x > 0)
+
+rig:snapToTarget()
+check("rig snap x",         approx(rig.camera.pos_x, 100))
+
+rig:addShake(0.5)
+check("rig shake active",   rig.shake:isShaking())
+
+rig:setZoom(2.0)
+check("rig zoom",           approx(rig.camera.zoom, 2.0))
+
+rig:setBounds(0, 0, 200, 200)
+rig:setTarget(500, 500)
+rig:update(1.0)
+check("rig bounds clamp x", rig.camera.pos_x <= 200)
+
+-- Test 19: Full pipeline
+PRINT ""
+PRINT "-- Full Pipeline --"
+var game_cam = Camera2D()
+game_cam:init("game")
+game_cam:setOffset(400, 300)
+
+var game_ctrl = CameraController()
+game_ctrl:init(game_cam)
+game_ctrl:setFollowSpeed(8.0)
+game_ctrl:setDeadzone(20, 20)
+game_ctrl:setBounds(0, 0, 2000, 2000)
+
+var game_shake = ScreenShake()
+game_shake:init(15, 0.03, 1.5)
+
+var vport = Viewport2D()
+vport:init(800, 600, 2000, 2000)
+
+-- Simulate player moving
+game_ctrl:setTarget(500, 400)
+FOR i = 1, 30 DO
+  game_ctrl:update(0.016)
+  game_shake:update(0.016)
+END
+
+check("pipeline: cam followed", game_cam.pos_x > 100)
+check("pipeline: bounds ok",    game_cam.pos_x <= 2000)
+
+-- Explosion!
+game_shake:addTrauma(0.8)
+game_shake:update(0.016)
+check("pipeline: shake active", game_shake:isShaking())
+
+-- World-to-screen
+var ws = game_cam:worldToScreen(500, 400)
+check("pipeline: w2s not nil",  ws ~= nil)
+
+-- Final summary
+PRINT ""
+PRINT f"Results: {passed} passed, {failed} failed"
+if failed == 0 then
+  PRINT "All camera tests passed!"
+else
+  PRINT f"WARNING: {failed} test(s) failed"
+end

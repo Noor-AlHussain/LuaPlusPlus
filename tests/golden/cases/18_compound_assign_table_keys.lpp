@@ -1,0 +1,15 @@
+var t = {key = 5}
+t["key"] += 3
+PRINT t["key"]
+t.key += 2
+PRINT t.key
+
+Class Counter
+    var count = 0
+    func inc() self.count += 1 end
+end
+var c = new Counter()
+c:inc()
+c:inc()
+c:inc()
+PRINT c.count

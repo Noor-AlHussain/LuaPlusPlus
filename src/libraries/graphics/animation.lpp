@@ -1,0 +1,1447 @@
+-- graphics/animation.lpp
+-- Lua++ Animation System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 15
+--
+-- INTERPRETER NOTES:
+-- * Use func init() not constructor()
+-- * Table integer keys >= 1 only (key 0 crashes interpreter)
+-- * Use push/pop/len globals for arrays
+-- * Multi-value returns use {x=..., y=...} tables
+--
+-- Classes:
+--   AnimFrame           -- single animation frame (index, duration, region)
+--   SpriteAnimation     -- sequence of frames with loop/fps control
+--   AnimState           -- state in an AnimationController with transitions
+--   AnimTransition      -- condition-based state transition
+--   AnimationController -- state machine driving sprite animations
+--   BlendNode           -- cross-fades two animations by blend parameter
+--   Keyframe            -- time/value pair for timeline tracks
+--   AnimTrack           -- named track: keyframes + easing + target object
+--   Timeline            -- keyframe-based animation with multiple tracks
+--   AnimationPlayer     -- per-entity animation manager
+--   AnimationCache      -- shared animation registry (name -> SpriteAnimation)
+--
+-- Usage:
+--   -- 1. Sprite animation
+--   var anim = SpriteAnimation()
+--   anim:init("run")
+--   anim:addFrameRange(1, 8, 64, 64, 12)  -- frames 1-8, 64x64, 12fps
+--
+--   -- 2. Controller
+--   var ctrl = AnimationController()
+--   ctrl:init()
+--   var idle_st = AnimState() idle_st:init("idle", idle_anim)
+--   var run_st  = AnimState() run_st:init("run",  run_anim)
+--   idle_st:addTransition("run", func(p) return p["speed"] > 0.5 end)
+--   ctrl:addState(idle_st)
+--   ctrl:addState(run_st)
+--   ctrl:setState("idle")
+--   ctrl:setParam("speed", 0.8)
+--   ctrl:update(0.016)
+--
+--   -- 3. Timeline
+--   var tl = Timeline() tl:init("cutscene")
+--   var track = AnimTrack() track:init("pos_x", "x")
+--   track:addKey(1, 100, "linear", 0.0)
+--   track:addKey(1, 200, "linear", 1.0)
+--   tl:addTrack(track)
+--   tl:play()
+--   tl:update(0.5)
+
+-- ============================================================
+-- EASING FUNCTIONS
+-- ============================================================
+
+func anim_ease_linear(t)
+  return t
+end
+
+func anim_ease_in_quad(t)
+  return t * t
+end
+
+func anim_ease_out_quad(t)
+  return t * (2.0 - t)
+end
+
+func anim_ease_inout_quad(t)
+  if t < 0.5 then return 2.0 * t * t end
+  return -1.0 + (4.0 - 2.0 * t) * t
+end
+
+func anim_ease_in_cubic(t)
+  return t * t * t
+end
+
+func anim_ease_out_cubic(t)
+  var t2 = t - 1.0
+  return t2 * t2 * t2 + 1.0
+end
+
+func anim_ease_bounce(t)
+  if t < 0.363636 then return 7.5625 * t * t end
+  if t < 0.727273 then
+    var t2 = t - 0.545454
+    return 7.5625 * t2 * t2 + 0.75
+  end
+  if t < 0.909091 then
+    var t2 = t - 0.818182
+    return 7.5625 * t2 * t2 + 0.9375
+  end
+  var t2 = t - 0.954545
+  return 7.5625 * t2 * t2 + 0.984375
+end
+
+func anim_ease_elastic(t)
+  if t == 0 then return 0 end
+  if t == 1 then return 1 end
+  var p = 0.3
+  return -(pow(2, 10 * (t - 1)) * sin((t - 1.1) * 6.2832 / p))
+end
+
+func anim_apply_ease(t, easing)
+  if easing == "linear"       then return anim_ease_linear(t) end
+  if easing == "in_quad"      then return anim_ease_in_quad(t) end
+  if easing == "out_quad"     then return anim_ease_out_quad(t) end
+  if easing == "inout_quad"   then return anim_ease_inout_quad(t) end
+  if easing == "in_cubic"     then return anim_ease_in_cubic(t) end
+  if easing == "out_cubic"    then return anim_ease_out_cubic(t) end
+  if easing == "bounce"       then return anim_ease_bounce(t) end
+  return t
+end
+
+func anim_lerp(a, b, t)
+  return a + (b - a) * t
+end
+
+-- ============================================================
+-- ANIM FRAME
+-- ============================================================
+
+Class AnimFrame
+  var index    = 1
+  var duration = 0.083
+  var sx       = 0
+  var sy       = 0
+  var sw       = 64
+  var sh       = 64
+
+  func init(idx, dur, x, y, w, h)
+    self.index    = idx ?? 1
+    self.duration = dur ?? 0.083
+    self.sx       = x   ?? 0
+    self.sy       = y   ?? 0
+    self.sw       = w   ?? 64
+    self.sh       = h   ?? 64
+  end
+
+  func setRegion(x, y, w, h)
+    self.sx = x ?? 0
+    self.sy = y ?? 0
+    self.sw = w ?? 64
+    self.sh = h ?? 64
+  end
+
+  func dump()
+    PRINT f"AnimFrame(idx={self.index} dur={self.duration} src={self.sx},{self.sy},{self.sw},{self.sh})"
+  end
+end
+
+-- ============================================================
+-- SPRITE ANIMATION
+-- ============================================================
+
+Class SpriteAnimation
+  var name           = "anim"
+  var frames         = nil
+  var frame_count    = 0
+  var loop           = true
+  var total_duration = 0.0
+  var speed          = 1.0
+
+  func init(anim_name)
+    self.name           = anim_name ?? "anim"
+    self.frames         = Array()
+    self.frame_count    = 0
+    self.loop           = true
+    self.total_duration = 0.0
+    self.speed          = 1.0
+  end
+
+  func addFrame(frame)
+    push(self.frames, frame)
+    self.frame_count    += 1
+    self.total_duration += frame.duration
+  end
+
+  func addFrameRange(start_idx, count, w, h, fps)
+    var dur = 1.0 / (fps ?? 12)
+    var end_idx = start_idx + (count ?? 1) - 1
+    FOR i = start_idx, end_idx DO
+      var col  = (i - 1) * (w ?? 64)
+      var fr   = AnimFrame()
+      fr:init(i, dur, col, 0, w ?? 64, h ?? 64)
+      self:addFrame(fr)
+    END
+  end
+
+  func addFrameGrid(start_idx, count, w, h, fps, cols_per_row)
+    var dur  = 1.0 / (fps ?? 12)
+    var cols = cols_per_row ?? 8
+    FOR i = 1, count DO
+      var idx = start_idx + i - 1
+      var row = floor((idx - 1) / cols)
+      var col = (idx - 1) - row * cols
+      var fr  = AnimFrame()
+      fr:init(idx, dur, col * w, row * h, w, h)
+      self:addFrame(fr)
+    END
+  end
+
+  func getDuration()
+    return self.total_duration / self.speed
+  end
+
+  func getFrameAt(elapsed)
+    if self.frame_count == 0 then return nil end
+    var t = elapsed * self.speed
+    if self.loop then
+      var dur = self.total_duration
+      if dur > 0 then
+        WHILE t >= dur DO
+          t -= dur
+        END
+      end
+    else
+      if t >= self.total_duration then
+        return self.frames[self.frame_count]
+      end
+    end
+    var acc = 0.0
+    FOR i = 1, self.frame_count DO
+      acc += self.frames[i].duration
+      if t < acc then
+        return self.frames[i]
+      end
+    END
+    return self.frames[self.frame_count]
+  end
+
+  func getFrameIndex(elapsed)
+    if self.frame_count == 0 then return 1 end
+    var t = elapsed * self.speed
+    if self.loop then
+      var dur = self.total_duration
+      if dur > 0 then
+        WHILE t >= dur DO
+          t -= dur
+        END
+      end
+    end
+    var acc = 0.0
+    FOR i = 1, self.frame_count DO
+      acc += self.frames[i].duration
+      if t < acc then return i end
+    END
+    return self.frame_count
+  end
+
+  func isFinished(elapsed)
+    if self.loop then return false end
+    return elapsed * self.speed >= self.total_duration
+  end
+
+  func getProgress(elapsed)
+    if self.total_duration <= 0 then return 1.0 end
+    var t = (elapsed * self.speed) / self.total_duration
+    if t > 1.0 then t = 1.0 end
+    return t
+  end
+
+  func setLoop(loop_val)
+    self.loop = loop_val
+  end
+
+  func setSpeed(spd)
+    self.speed = spd ?? 1.0
+  end
+
+  func reverse()
+    var rev = SpriteAnimation()
+    rev:init(self.name .. "_rev")
+    rev.loop  = self.loop
+    rev.speed = self.speed
+    var i = self.frame_count
+    WHILE i >= 1 DO
+      push(rev.frames, self.frames[i])
+      rev.frame_count    += 1
+      rev.total_duration += self.frames[i].duration
+      i -= 1
+    END
+    return rev
+  end
+
+  func clone()
+    var c = SpriteAnimation()
+    c:init(self.name)
+    c.loop  = self.loop
+    c.speed = self.speed
+    FOR i = 1, self.frame_count DO
+      push(c.frames, self.frames[i])
+      c.frame_count    += 1
+      c.total_duration += self.frames[i].duration
+    END
+    return c
+  end
+
+  func dump()
+    PRINT f"SpriteAnimation '{self.name}': {self.frame_count} frames, {self.total_duration}s, loop={self.loop}"
+  end
+end
+
+-- ============================================================
+-- ANIM TRANSITION
+-- ============================================================
+
+Class AnimTransition
+  var to_state  = ""
+  var condition = nil
+  var priority  = 0
+
+  func init(target, cond, pri)
+    self.to_state  = target ?? ""
+    self.condition = cond
+    self.priority  = pri ?? 0
+  end
+
+  func check(params)
+    if self.condition == nil then return false end
+    return self.condition(params)
+  end
+end
+
+-- ============================================================
+-- ANIM STATE
+-- ============================================================
+
+Class AnimState
+  var name        = "idle"
+  var animation   = nil
+  var transitions = nil
+  var on_enter    = nil
+  var on_exit     = nil
+  var speed       = 1.0
+  var loop        = true
+
+  func init(state_name, anim)
+    self.name        = state_name ?? "idle"
+    self.animation   = anim
+    self.transitions = Array()
+    self.on_enter    = nil
+    self.on_exit     = nil
+    self.speed       = 1.0
+    self.loop        = true
+  end
+
+  func addTransition(to_state, condition)
+    var tr = AnimTransition()
+    tr:init(to_state, condition, 0)
+    push(self.transitions, tr)
+    return self
+  end
+
+  func addTransitionPrio(to_state, condition, pri)
+    var tr = AnimTransition()
+    tr:init(to_state, condition, pri)
+    push(self.transitions, tr)
+    return self
+  end
+
+  func checkTransitions(params)
+    var n = len(self.transitions)
+    FOR i = 1, n DO
+      if self.transitions[i]:check(params) then
+        return self.transitions[i].to_state
+      end
+    END
+    return nil
+  end
+
+  func enter(params)
+    if self.on_enter ~= nil then self.on_enter(params) end
+  end
+
+  func exit(params)
+    if self.on_exit ~= nil then self.on_exit(params) end
+  end
+
+  func transitionCount()
+    return len(self.transitions)
+  end
+end
+
+-- ============================================================
+-- ANIMATION CONTROLLER
+-- State machine driving sprite animations
+-- ============================================================
+
+Class AnimationController
+  var states          = nil
+  var current_state   = nil
+  var previous_state  = nil
+  var time            = 0.0
+  var params          = nil
+  var on_state_change = nil
+  var default_state   = ""
+
+  func init()
+    self.states         = {}
+    self.current_state  = nil
+    self.previous_state = nil
+    self.time           = 0.0
+    self.params         = {}
+    self.on_state_change = nil
+    self.default_state   = ""
+  end
+
+  func addState(state)
+    self.states[state.name] = state
+    if self.default_state == "" then
+      self.default_state = state.name
+    end
+    return self
+  end
+
+  func setState(name)
+    if self.states[name] == nil then return false end
+    var prev = self.current_state
+    if prev ~= nil then
+      prev:exit(self.params)
+      self.previous_state = prev
+    end
+    self.current_state = self.states[name]
+    self.time          = 0.0
+    self.current_state:enter(self.params)
+    if self.on_state_change ~= nil then
+      self.on_state_change(name, prev ~= nil and prev.name or "")
+    end
+    return true
+  end
+
+  func update(dt)
+    if self.current_state == nil then
+      if self.default_state ~= "" then
+        self:setState(self.default_state)
+      end
+      return
+    end
+    self.time += dt
+    -- Check transitions
+    var next = self.current_state:checkTransitions(self.params)
+    if next ~= nil and next ~= self.current_state.name then
+      self:setState(next)
+    end
+  end
+
+  func setParam(name, value)
+    self.params[name] = value
+  end
+
+  func getParam(name)
+    return self.params[name]
+  end
+
+  func getCurrentFrame()
+    if self.current_state == nil then return nil end
+    var anim = self.current_state.animation
+    if anim == nil then return nil end
+    return anim:getFrameAt(self.time * self.current_state.speed)
+  end
+
+  func getCurrentAnim()
+    if self.current_state == nil then return nil end
+    return self.current_state.animation
+  end
+
+  func getCurrentStateName()
+    if self.current_state == nil then return "" end
+    return self.current_state.name
+  end
+
+  func getPreviousStateName()
+    if self.previous_state == nil then return "" end
+    return self.previous_state.name
+  end
+
+  func getTime()
+    return self.time
+  end
+
+  func isInState(name)
+    if self.current_state == nil then return false end
+    return self.current_state.name == name
+  end
+
+  func stateCount()
+    var count = 0
+    FOR k, v IN self.states DO
+      count += 1
+    END
+    return count
+  end
+
+  func dump()
+    var sname = ""
+    if self.current_state ~= nil then sname = self.current_state.name end
+    PRINT f"AnimationController: state='{sname}' time={self.time}"
+  end
+end
+
+-- ============================================================
+-- BLEND NODE
+-- Cross-fades between two animations by a blend parameter
+-- ============================================================
+
+Class BlendNode
+  var anim_a      = nil
+  var anim_b      = nil
+  var blend_param = "blend"
+  var blend_value = 0.0
+  var time_a      = 0.0
+  var time_b      = 0.0
+
+  func init(aa, ab, param_name)
+    self.anim_a      = aa
+    self.anim_b      = ab
+    self.blend_param = param_name ?? "blend"
+    self.blend_value = 0.0
+    self.time_a      = 0.0
+    self.time_b      = 0.0
+  end
+
+  func update(dt, params)
+    if params ~= nil then
+      var v = params[self.blend_param]
+      if v ~= nil then self.blend_value = v end
+    end
+    self.time_a += dt
+    self.time_b += dt
+  end
+
+  func setBlend(v)
+    self.blend_value = v
+    if self.blend_value < 0 then self.blend_value = 0 end
+    if self.blend_value > 1 then self.blend_value = 1 end
+  end
+
+  func getCurrentFrame()
+    if self.blend_value <= 0 then
+      if self.anim_a == nil then return nil end
+      return self.anim_a:getFrameAt(self.time_a)
+    end
+    if self.blend_value >= 1 then
+      if self.anim_b == nil then return nil end
+      return self.anim_b:getFrameAt(self.time_b)
+    end
+    -- Simple approach: pick A or B based on blend threshold
+    if self.blend_value < 0.5 then
+      if self.anim_a == nil then return nil end
+      return self.anim_a:getFrameAt(self.time_a)
+    end
+    if self.anim_b == nil then return nil end
+    return self.anim_b:getFrameAt(self.time_b)
+  end
+
+  func getBlendedIndex()
+    if self.anim_a == nil then return 1 end
+    if self.anim_b == nil then return 1 end
+    var ia = self.anim_a:getFrameIndex(self.time_a)
+    var ib = self.anim_b:getFrameIndex(self.time_b)
+    return floor(ia + (ib - ia) * self.blend_value)
+  end
+
+  func reset()
+    self.time_a      = 0.0
+    self.time_b      = 0.0
+    self.blend_value = 0.0
+  end
+end
+
+-- ============================================================
+-- KEYFRAME
+-- ============================================================
+
+Class Keyframe
+  var time   = 0.0
+  var value  = 0.0
+  var easing = "linear"
+
+  func init(t, v, ease)
+    self.time   = t    ?? 0.0
+    self.value  = v    ?? 0.0
+    self.easing = ease ?? "linear"
+  end
+
+  func dump()
+    PRINT f"Keyframe(t={self.time} v={self.value} ease={self.easing})"
+  end
+end
+
+-- ============================================================
+-- ANIM TRACK
+-- A sequence of keyframes driving one property
+-- ============================================================
+
+Class AnimTrack
+  var name      = ""
+  var property  = ""
+  var keyframes = nil
+  var kf_count  = 0
+  var target    = nil
+
+  func init(track_name, prop)
+    self.name      = track_name ?? ""
+    self.property  = prop       ?? ""
+    self.keyframes = Array()
+    self.kf_count  = 0
+    self.target    = nil
+  end
+
+  func addKey(value, easing, time_val)
+    var kf = Keyframe()
+    kf:init(time_val ?? 0.0, value, easing ?? "linear")
+    push(self.keyframes, kf)
+    self.kf_count += 1
+    return self
+  end
+
+  func addKeyAt(time_val, value, easing)
+    var kf = Keyframe()
+    kf:init(time_val, value, easing ?? "linear")
+    push(self.keyframes, kf)
+    self.kf_count += 1
+    return self
+  end
+
+  func getDuration()
+    if self.kf_count == 0 then return 0.0 end
+    return self.keyframes[self.kf_count].time
+  end
+
+  func evaluate(t_val)
+    if self.kf_count == 0 then return 0.0 end
+    if self.kf_count == 1 then return self.keyframes[1].value end
+    -- Before first keyframe
+    if t_val <= self.keyframes[1].time then
+      return self.keyframes[1].value
+    end
+    -- After last keyframe
+    var last_kf = self.keyframes[self.kf_count]
+    if t_val >= last_kf.time then
+      return last_kf.value
+    end
+    -- Find surrounding keyframes
+    FOR i = 1, self.kf_count - 1 DO
+      var kfa = self.keyframes[i]
+      var kfb = self.keyframes[i + 1]
+      if t_val >= kfa.time and t_val <= kfb.time then
+        var range = kfb.time - kfa.time
+        if range <= 0 then return kfb.value end
+        var local_t = (t_val - kfa.time) / range
+        local_t = anim_apply_ease(local_t, kfb.easing)
+        return anim_lerp(kfa.value, kfb.value, local_t)
+      end
+    END
+    return last_kf.value
+  end
+
+  func applyTo(obj, t_val)
+    if obj == nil then return end
+    var v = self:evaluate(t_val)
+    obj[self.property] = v
+  end
+
+  func dump()
+    PRINT f"AnimTrack '{self.name}' prop='{self.property}' keys={self.kf_count}"
+  end
+end
+
+-- ============================================================
+-- TIMELINE
+-- Multi-track keyframe animation system
+-- ============================================================
+
+Class Timeline
+  var name        = ""
+  var tracks      = nil
+  var track_count = 0
+  var duration    = 0.0
+  var time        = 0.0
+  var playing     = false
+  var loop        = false
+  var speed       = 1.0
+  var on_complete = nil
+  var completed   = false
+
+  func init(tl_name)
+    self.name        = tl_name ?? "timeline"
+    self.tracks      = Array()
+    self.track_count = 0
+    self.duration    = 0.0
+    self.time        = 0.0
+    self.playing     = false
+    self.loop        = false
+    self.speed       = 1.0
+    self.on_complete = nil
+    self.completed   = false
+  end
+
+  func addTrack(track)
+    push(self.tracks, track)
+    self.track_count += 1
+    var td = track:getDuration()
+    if td > self.duration then self.duration = td end
+    return self
+  end
+
+  func play()
+    self.playing   = true
+    self.completed = false
+  end
+
+  func pause()
+    self.playing = false
+  end
+
+  func stop()
+    self.playing   = false
+    self.time      = 0.0
+    self.completed = false
+  end
+
+  func seek(t_val)
+    self.time = t_val
+    if self.time < 0 then self.time = 0 end
+    if self.time > self.duration then self.time = self.duration end
+    self:_applyAll(self.time)
+  end
+
+  func setLoop(lp)
+    self.loop = lp
+  end
+
+  func setSpeed(spd)
+    self.speed = spd ?? 1.0
+  end
+
+  func update(dt)
+    if self.playing == false then return end
+    self.time += dt * self.speed
+    if self.time >= self.duration then
+      if self.loop then
+        WHILE self.time >= self.duration DO
+          self.time -= self.duration
+        END
+      else
+        self.time    = self.duration
+        self.playing = false
+        self.completed = true
+        if self.on_complete ~= nil then
+          self.on_complete()
+        end
+      end
+    end
+    self:_applyAll(self.time)
+  end
+
+  func _applyAll(t_val)
+    FOR i = 1, self.track_count DO
+      var track = self.tracks[i]
+      if track.target ~= nil then
+        track:applyTo(track.target, t_val)
+      end
+    END
+  end
+
+  func evaluate(t_val)
+    var results = {}
+    FOR i = 1, self.track_count DO
+      var track = self.tracks[i]
+      results[track.name] = track:evaluate(t_val)
+    END
+    return results
+  end
+
+  func getDuration()
+    return self.duration
+  end
+
+  func getProgress()
+    if self.duration <= 0 then return 1.0 end
+    var p = self.time / self.duration
+    if p > 1.0 then p = 1.0 end
+    return p
+  end
+
+  func isPlaying()
+    return self.playing
+  end
+
+  func isComplete()
+    return self.completed
+  end
+
+  func getTime()
+    return self.time
+  end
+
+  func onComplete(fn)
+    self.on_complete = fn
+  end
+
+  func dump()
+    PRINT f"Timeline '{self.name}': {self.track_count} tracks, dur={self.duration}, t={self.time}, playing={self.playing}"
+  end
+end
+
+-- ============================================================
+-- ANIMATION PLAYER
+-- Per-entity animation manager
+-- ============================================================
+
+Class AnimationPlayer
+  var entity_id    = 0
+  var animations   = nil
+  var current_name = ""
+  var current_anim = nil
+  var time         = 0.0
+  var playing      = false
+  var time_scale   = 1.0
+  var on_finish    = nil
+  var on_frame     = nil
+
+  func init(eid)
+    self.entity_id    = eid ?? 1
+    self.animations   = {}
+    self.current_name = ""
+    self.current_anim = nil
+    self.time         = 0.0
+    self.playing      = false
+    self.time_scale   = 1.0
+    self.on_finish    = nil
+    self.on_frame     = nil
+  end
+
+  func addAnimation(anim_name, anim)
+    self.animations[anim_name] = anim
+    return self
+  end
+
+  func play(anim_name)
+    if self.animations[anim_name] == nil then return false end
+    self.current_name = anim_name
+    self.current_anim = self.animations[anim_name]
+    self.time         = 0.0
+    self.playing      = true
+    return true
+  end
+
+  func stop()
+    self.playing = false
+    self.time    = 0.0
+  end
+
+  func pause()
+    self.playing = false
+  end
+
+  func resume()
+    self.playing = true
+  end
+
+  func update(dt)
+    if self.playing == false then return end
+    if self.current_anim == nil then return end
+    var prev_idx = self.current_anim:getFrameIndex(self.time)
+    self.time += dt * self.time_scale
+    var cur_idx = self.current_anim:getFrameIndex(self.time)
+    if cur_idx ~= prev_idx and self.on_frame ~= nil then
+      self.on_frame(cur_idx, self.current_name)
+    end
+    if self.current_anim:isFinished(self.time) then
+      self.playing = false
+      if self.on_finish ~= nil then
+        self.on_finish(self.current_name)
+      end
+    end
+  end
+
+  func getCurrentFrame()
+    if self.current_anim == nil then return nil end
+    return self.current_anim:getFrameAt(self.time)
+  end
+
+  func getCurrentFrameIndex()
+    if self.current_anim == nil then return 1 end
+    return self.current_anim:getFrameIndex(self.time)
+  end
+
+  func getCurrentAnim()
+    return self.current_anim
+  end
+
+  func getCurrentAnimName()
+    return self.current_name
+  end
+
+  func isPlaying()
+    return self.playing
+  end
+
+  func setTimeScale(ts)
+    self.time_scale = ts ?? 1.0
+  end
+
+  func getProgress()
+    if self.current_anim == nil then return 0.0 end
+    return self.current_anim:getProgress(self.time)
+  end
+
+  func hasAnimation(anim_name)
+    return self.animations[anim_name] ~= nil
+  end
+
+  func animationCount()
+    var count = 0
+    FOR k, v IN self.animations DO
+      count += 1
+    END
+    return count
+  end
+
+  func dump()
+    PRINT f"AnimationPlayer(eid={self.entity_id} anim='{self.current_name}' t={self.time} playing={self.playing})"
+  end
+end
+
+-- ============================================================
+-- ANIMATION CACHE
+-- Shared registry of reusable animations
+-- ============================================================
+
+Class AnimationCache
+  var cache   = nil
+  var count   = 0
+
+  func init()
+    self.cache = {}
+    self.count = 0
+  end
+
+  func register(anim_name, anim)
+    if self.cache[anim_name] == nil then
+      self.count += 1
+    end
+    self.cache[anim_name] = anim
+  end
+
+  func get(anim_name)
+    return self.cache[anim_name]
+  end
+
+  func has(anim_name)
+    return self.cache[anim_name] ~= nil
+  end
+
+  func remove(anim_name)
+    if self.cache[anim_name] ~= nil then
+      self.cache[anim_name] = nil
+      self.count            -= 1
+    end
+  end
+
+  func clear()
+    self.cache = {}
+    self.count = 0
+  end
+
+  func getCount()
+    return self.count
+  end
+
+  func getOrCreate(anim_name)
+    if self.cache[anim_name] == nil then
+      var a = SpriteAnimation()
+      a:init(anim_name)
+      self:register(anim_name, a)
+    end
+    return self.cache[anim_name]
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST -- Run: ./lua++ src/libraries/graphics/animation.lpp
+-- ============================================================
+
+PRINT "=== Animation Island Test (Part 15) ==="
+PRINT ""
+
+var passed = 0
+var failed = 0
+
+func check(label, cond)
+  if cond then
+    PRINT f"  [PASS] {label}"
+    passed += 1
+  else
+    PRINT f"  [FAIL] {label}"
+    failed += 1
+  end
+end
+
+func approx(a, b)
+  var d = a - b
+  if d < 0 then d = -d end
+  return d < 0.001
+end
+
+-- Test 1: AnimFrame
+PRINT "-- AnimFrame --"
+var fr1 = AnimFrame()
+fr1:init(1, 0.1, 0, 0, 64, 64)
+check("frame init",        fr1.index == 1)
+check("frame duration",    approx(fr1.duration, 0.1))
+check("frame sw",          fr1.sw == 64)
+check("frame sh",          fr1.sh == 64)
+fr1:setRegion(128, 64, 32, 32)
+check("frame setRegion x", fr1.sx == 128)
+check("frame setRegion w", fr1.sw == 32)
+
+-- Test 2: SpriteAnimation
+PRINT ""
+PRINT "-- SpriteAnimation --"
+var anim1 = SpriteAnimation()
+anim1:init("walk")
+check("anim name",         anim1.name == "walk")
+check("anim empty",        anim1.frame_count == 0)
+
+anim1:addFrameRange(1, 4, 64, 64, 10)
+check("anim 4 frames",     anim1.frame_count == 4)
+check("anim duration",     approx(anim1.total_duration, 0.4))
+check("anim fps dur",      approx(anim1.frames[1].duration, 0.1))
+
+-- Test 3: getFrameAt
+PRINT ""
+PRINT "-- getFrameAt --"
+var fr_0   = anim1:getFrameAt(0.05)
+check("frame at 0.05s",    fr_0 ~= nil)
+check("first frame idx",   fr_0.index == 1)
+
+var fr_mid = anim1:getFrameAt(0.25)
+check("frame at 0.25s",    fr_mid ~= nil)
+check("mid frame idx",     fr_mid.index == 3)
+
+-- Test 4: Loop wrapping
+var fr_loop = anim1:getFrameAt(0.45)
+check("loop wraps back",   fr_loop ~= nil)
+check("loop frame 1 again",fr_loop.index == 1)
+
+-- Test 5: isFinished
+anim1:setLoop(false)
+check("non-loop not done at 0.3s", anim1:isFinished(0.3) == false)
+check("non-loop done at 0.5s",     anim1:isFinished(0.5))
+anim1:setLoop(true)
+check("loop never done",           anim1:isFinished(99) == false)
+
+-- Test 6: getProgress
+PRINT ""
+PRINT "-- getProgress --"
+anim1:setLoop(false)
+check("progress at 0",     approx(anim1:getProgress(0.0), 0.0))
+check("progress at half",  approx(anim1:getProgress(0.2), 0.5))
+check("progress at end",   approx(anim1:getProgress(0.4), 1.0))
+anim1:setLoop(true)
+
+-- Test 7: addFrameGrid
+PRINT ""
+PRINT "-- addFrameGrid --"
+var grid_anim = SpriteAnimation()
+grid_anim:init("grid_test")
+grid_anim:addFrameGrid(1, 8, 32, 32, 8, 4)
+check("grid 8 frames",     grid_anim.frame_count == 8)
+check("grid row 0 col 0",  grid_anim.frames[1].sx == 0 and grid_anim.frames[1].sy == 0)
+check("grid row 0 col 3",  grid_anim.frames[4].sx == 96)
+check("grid row 1 col 0",  grid_anim.frames[5].sy == 32)
+
+-- Test 8: clone / reverse
+PRINT ""
+PRINT "-- Clone / Reverse --"
+var anim_src = SpriteAnimation()
+anim_src:init("src")
+anim_src:addFrameRange(1, 3, 64, 64, 10)
+
+var cloned = anim_src:clone()
+check("clone name",        cloned.name == "src")
+check("clone frames",      cloned.frame_count == 3)
+
+var rev = anim_src:reverse()
+check("reverse name",      rev.name == "src_rev")
+check("reverse frames",    rev.frame_count == 3)
+check("reverse order",     rev.frames[1].index == 3)
+
+-- Test 9: AnimState + Transitions
+PRINT ""
+PRINT "-- AnimState --"
+var walk_anim = SpriteAnimation()
+walk_anim:init("walk")
+walk_anim:addFrameRange(1, 6, 64, 64, 12)
+
+var run_anim = SpriteAnimation()
+run_anim:init("run")
+run_anim:addFrameRange(1, 8, 64, 64, 15)
+
+var idle_st = AnimState()
+idle_st:init("idle", walk_anim)
+idle_st:addTransition("run", func(p) return p["speed"] > 0.5 end)
+idle_st:addTransition("jump", func(p) return p["jump"] == true end)
+
+check("state name",        idle_st.name == "idle")
+check("state transitions", idle_st:transitionCount() == 2)
+
+var next1 = idle_st:checkTransitions({speed=0.3})
+check("no transition low speed",  next1 == nil)
+
+var next2 = idle_st:checkTransitions({speed=0.8})
+check("transition to run",        next2 == "run")
+
+var next3 = idle_st:checkTransitions({speed=0.3, jump=true})
+check("transition to jump",       next3 == "jump")
+
+-- Test 10: AnimationController
+PRINT ""
+PRINT "-- AnimationController --"
+var ctrl = AnimationController()
+ctrl:init()
+
+var s_idle = AnimState()
+s_idle:init("idle", walk_anim)
+s_idle:addTransition("run", func(p) return (p["speed"] or 0) > 0.5 end)
+
+var s_run = AnimState()
+s_run:init("run", run_anim)
+s_run:addTransition("idle", func(p) return (p["speed"] or 0) <= 0.5 end)
+
+ctrl:addState(s_idle)
+ctrl:addState(s_run)
+
+check("ctrl state count",  ctrl:stateCount() == 2)
+
+ctrl:setState("idle")
+check("ctrl setState",     ctrl:getCurrentStateName() == "idle")
+check("ctrl isInState",    ctrl:isInState("idle"))
+
+ctrl:update(0.016)
+check("ctrl stays idle",   ctrl:getCurrentStateName() == "idle")
+
+ctrl:setParam("speed", 0.8)
+ctrl:update(0.016)
+check("ctrl transitions",  ctrl:getCurrentStateName() == "run")
+check("ctrl prev state",   ctrl:getPreviousStateName() == "idle")
+
+ctrl:setParam("speed", 0.2)
+ctrl:update(0.016)
+check("ctrl back to idle", ctrl:getCurrentStateName() == "idle")
+
+-- Test 11: getCurrentFrame from controller
+PRINT ""
+PRINT "-- Controller getCurrentFrame --"
+var cf = ctrl:getCurrentFrame()
+check("getCurrentFrame not nil", cf ~= nil)
+
+ctrl:update(0.1)
+var cf2 = ctrl:getCurrentFrame()
+check("frame advances with time", cf2 ~= nil)
+
+-- Test 12: BlendNode
+PRINT ""
+PRINT "-- BlendNode --"
+var blend_a = SpriteAnimation()
+blend_a:init("walk")
+blend_a:addFrameRange(1, 4, 64, 64, 10)
+
+var blend_b = SpriteAnimation()
+blend_b:init("run")
+blend_b:addFrameRange(1, 8, 64, 64, 15)
+
+var bn = BlendNode()
+bn:init(blend_a, blend_b, "blend")
+
+bn:setBlend(0.0)
+var bfr_a = bn:getCurrentFrame()
+check("blend 0 gives a",   bfr_a ~= nil)
+
+bn:setBlend(1.0)
+var bfr_b = bn:getCurrentFrame()
+check("blend 1 gives b",   bfr_b ~= nil)
+
+bn:update(0.1, {blend=0.5})
+check("blend param update", approx(bn.blend_value, 0.5))
+
+bn:reset()
+check("blend reset time",  approx(bn.time_a, 0.0))
+check("blend reset val",   approx(bn.blend_value, 0.0))
+
+-- Test 13: Keyframe
+PRINT ""
+PRINT "-- Keyframe --"
+var kf1 = Keyframe()
+kf1:init(0.0, 100.0, "linear")
+check("kf time",           approx(kf1.time, 0.0))
+check("kf value",          approx(kf1.value, 100.0))
+check("kf easing",         kf1.easing == "linear")
+
+var kf2 = Keyframe()
+kf2:init(1.0, 200.0, "out_quad")
+check("kf2 time",          approx(kf2.time, 1.0))
+check("kf2 easing",        kf2.easing == "out_quad")
+
+-- Test 14: AnimTrack
+PRINT ""
+PRINT "-- AnimTrack --"
+var track1 = AnimTrack()
+track1:init("x_track", "x")
+track1:addKeyAt(0.0, 100.0, "linear")
+track1:addKeyAt(1.0, 200.0, "linear")
+track1:addKeyAt(2.0, 100.0, "linear")
+
+check("track name",        track1.name == "x_track")
+check("track property",    track1.property == "x")
+check("track 3 keys",      track1.kf_count == 3)
+check("track duration",    approx(track1:getDuration(), 2.0))
+
+check("track eval at 0",   approx(track1:evaluate(0.0), 100.0))
+check("track eval at 0.5", approx(track1:evaluate(0.5), 150.0))
+check("track eval at 1.0", approx(track1:evaluate(1.0), 200.0))
+check("track eval at 1.5", approx(track1:evaluate(1.5), 150.0))
+check("track eval at 2.0", approx(track1:evaluate(2.0), 100.0))
+
+-- Test 15: AnimTrack applyTo
+var obj = {x=0, y=0}
+track1.target = obj
+track1:applyTo(obj, 0.5)
+check("track applyTo",     approx(obj.x, 150.0))
+
+-- Test 16: Easing functions
+PRINT ""
+PRINT "-- Easing --"
+check("ease linear 0.5",    approx(anim_ease_linear(0.5), 0.5))
+check("ease in_quad 0.5",   anim_ease_in_quad(0.5) < 0.5)
+check("ease out_quad 0.5",  anim_ease_out_quad(0.5) > 0.5)
+check("ease inout 0.25",    anim_ease_inout_quad(0.25) < 0.25)
+check("ease in_cubic 0.5",  anim_ease_in_cubic(0.5) < 0.5)
+check("ease out_cubic 0.5", anim_ease_out_cubic(0.5) > 0.5)
+check("ease bounce 1.0",    approx(anim_ease_bounce(1.0), 1.0))
+check("anim_apply_ease",    approx(anim_apply_ease(0.5, "linear"), 0.5))
+
+-- Test 17: AnimTrack with easing
+PRINT ""
+PRINT "-- AnimTrack Easing --"
+var ease_track = AnimTrack()
+ease_track:init("ease_test", "val")
+ease_track:addKeyAt(0.0, 0.0, "linear")
+ease_track:addKeyAt(1.0, 100.0, "in_quad")
+
+var v_linear = ease_track:evaluate(0.5)
+check("ease_track < 50 for in_quad at t=0.5", v_linear < 50)
+
+-- Test 18: Timeline
+PRINT ""
+PRINT "-- Timeline --"
+var tl = Timeline()
+tl:init("test_tl")
+check("tl name",           tl.name == "test_tl")
+check("tl not playing",    tl:isPlaying() == false)
+
+var tl_x = AnimTrack()
+tl_x:init("x", "x")
+tl_x:addKeyAt(0.0, 10.0, "linear")
+tl_x:addKeyAt(2.0, 50.0, "linear")
+
+var tl_y = AnimTrack()
+tl_y:init("y", "y")
+tl_y:addKeyAt(0.0, 10.0, "linear")
+tl_y:addKeyAt(2.0, 30.0, "linear")
+
+tl:addTrack(tl_x)
+tl:addTrack(tl_y)
+check("tl track count",    tl.track_count == 2)
+check("tl duration",       approx(tl:getDuration(), 2.0))
+
+tl:play()
+check("tl playing",        tl:isPlaying())
+
+tl:update(1.0)
+check("tl progress 0.5",   approx(tl:getProgress(), 0.5))
+check("tl time 1.0",       approx(tl:getTime(), 1.0))
+
+var ev = tl:evaluate(1.0)
+check("tl evaluate x",     approx(ev["x"], 30.0))
+check("tl evaluate y",     approx(ev["y"], 20.0))
+
+-- Test 19: Timeline completion
+PRINT ""
+PRINT "-- Timeline Completion --"
+var complete_called = false
+tl:onComplete(func()
+  complete_called = true
+end)
+tl:update(1.5)
+check("tl completes",      tl:isComplete())
+check("tl stopped",        tl:isPlaying() == false)
+check("tl onComplete cb",  complete_called)
+
+-- Test 20: Timeline seek
+tl:stop()
+tl:seek(1.0)
+check("tl seek time",      approx(tl:getTime(), 1.0))
+
+-- Test 21: Timeline loop
+PRINT ""
+PRINT "-- Timeline Loop --"
+var loop_tl = Timeline()
+loop_tl:init("loop_test")
+var lt = AnimTrack()
+lt:init("t", "v")
+lt:addKeyAt(0.0, 0.0, "linear")
+lt:addKeyAt(1.0, 10.0, "linear")
+loop_tl:addTrack(lt)
+loop_tl:setLoop(true)
+loop_tl:play()
+loop_tl:update(1.5)
+check("loop tl wraps",     loop_tl:isPlaying())
+check("loop time < 1",     loop_tl:getTime() < 1.0)
+
+-- Test 22: AnimationPlayer
+PRINT ""
+PRINT "-- AnimationPlayer --"
+var ap = AnimationPlayer()
+ap:init(42)
+check("ap entity id",      ap.entity_id == 42)
+check("ap not playing",    ap:isPlaying() == false)
+
+var ap_walk = SpriteAnimation()
+ap_walk:init("walk")
+ap_walk:addFrameRange(1, 6, 64, 64, 12)
+ap_walk:setLoop(true)
+
+var ap_jump = SpriteAnimation()
+ap_jump:init("jump")
+ap_jump:addFrameRange(1, 4, 64, 64, 10)
+ap_jump:setLoop(false)
+
+ap:addAnimation("walk", ap_walk)
+ap:addAnimation("jump", ap_jump)
+check("ap has walk",       ap:hasAnimation("walk"))
+check("ap has jump",       ap:hasAnimation("jump"))
+check("ap no run",         ap:hasAnimation("run") == false)
+
+ap:play("walk")
+check("ap playing",        ap:isPlaying())
+check("ap current walk",   ap:getCurrentAnimName() == "walk")
+
+ap:update(0.1)
+var ap_fr = ap:getCurrentFrame()
+check("ap frame not nil",  ap_fr ~= nil)
+
+ap:setTimeScale(2.0)
+var t_before = ap.time
+ap:update(0.1)
+check("ap timescale 2x",   approx(ap.time - t_before, 0.2))
+
+-- Test 23: AnimationPlayer finish callback
+var ap_done = false
+ap:play("jump")
+ap.on_finish = func(aname) ap_done = true end
+ap:setTimeScale(1.0)
+ap:update(10.0)
+check("ap finishes non-loop", ap_done)
+check("ap stopped after done", ap:isPlaying() == false)
+
+-- Test 24: AnimationCache
+PRINT ""
+PRINT "-- AnimationCache --"
+var cache = AnimationCache()
+cache:init()
+check("cache empty",       cache:getCount() == 0)
+
+var ca1 = SpriteAnimation()
+ca1:init("idle")
+ca1:addFrameRange(1, 4, 64, 64, 10)
+cache:register("idle", ca1)
+check("cache register",    cache:getCount() == 1)
+check("cache has idle",    cache:has("idle"))
+check("cache get idle",    cache:get("idle") ~= nil)
+
+var ca2 = cache:getOrCreate("run")
+check("cache auto-create", cache:has("run"))
+check("cache count 2",     cache:getCount() == 2)
+
+cache:remove("idle")
+check("cache remove",      cache:has("idle") == false)
+check("cache count 1",     cache:getCount() == 1)
+
+cache:clear()
+check("cache clear",       cache:getCount() == 0)
+
+-- Test 25: Full pipeline
+PRINT ""
+PRINT "-- Full Pipeline --"
+var pipe_cache  = AnimationCache()
+pipe_cache:init()
+
+var pipe_idle = SpriteAnimation()
+pipe_idle:init("idle")
+pipe_idle:addFrameRange(1, 4, 64, 64, 8)
+pipe_cache:register("idle", pipe_idle)
+
+var pipe_run = SpriteAnimation()
+pipe_run:init("run")
+pipe_run:addFrameRange(1, 8, 64, 64, 12)
+pipe_cache:register("run", pipe_run)
+
+var ctrl2 = AnimationController()
+ctrl2:init()
+
+var pipe_si = AnimState()
+pipe_si:init("idle", pipe_cache:get("idle"))
+pipe_si:addTransition("run", func(p) return (p["speed"] or 0) > 0 end)
+
+var pipe_sr = AnimState()
+pipe_sr:init("run", pipe_cache:get("run"))
+pipe_sr:addTransition("idle", func(p) return (p["speed"] or 0) <= 0 end)
+
+ctrl2:addState(pipe_si)
+ctrl2:addState(pipe_sr)
+ctrl2:setState("idle")
+
+FOR i = 1, 10 DO
+  ctrl2:update(0.016)
+END
+check("pipeline idle 10 frames", ctrl2:getCurrentStateName() == "idle")
+
+ctrl2:setParam("speed", 3.0)
+ctrl2:update(0.016)
+check("pipeline transitions run", ctrl2:getCurrentStateName() == "run")
+
+var pipe_fr = ctrl2:getCurrentFrame()
+check("pipeline frame ok",   pipe_fr ~= nil)
+
+-- Final summary
+PRINT ""
+PRINT f"Results: {passed} passed, {failed} failed"
+if failed == 0 then
+  PRINT "All animation tests passed!"
+else
+  PRINT f"WARNING: {failed} test(s) failed"
+end

@@ -1,0 +1,13 @@
+-- expect: LPP1005 line=7
+-- expect: LPP1005 line=11
+-- expect: LPP1005 line=13
+func run(n)
+  while n > 0 do
+    if n == 5 then
+      var = n
+    end
+    n = n - 1
+  end
+  var = 9
+end
+var = 1

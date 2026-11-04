@@ -1,0 +1,7 @@
+/build/
+/lua++
+/lppdb
+/luajit/src/libluajit.a
+__pycache__/
+*.pyc
+*.o

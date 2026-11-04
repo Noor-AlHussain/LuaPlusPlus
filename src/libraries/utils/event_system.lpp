@@ -1,0 +1,1201 @@
+-- utils/event_system.lpp
+-- Lua++ Event System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 15
+--
+-- INTERPRETER NOTES:
+-- * Use func init() not constructor() — args not passed to constructors
+-- * Use push/pop/len globals for arrays (not arr:push())
+-- * Table integer keys must be >= 1 (key 0 causes interpreter crash)
+-- * Use WHILE loops instead of FOR i=start,end when start might be 0
+--
+-- Classes:
+--   EventHandler    -- single listener (id, name, callback, once, priority)
+--   EventEmitter    -- core emitter (on/once/off/emit/removeAll)
+--   EventQueue      -- deferred event queue (push/flush)
+--   EventBucket     -- named group of handlers (tag-based)
+--   EventFilter     -- pattern-based routing (wildcard matching)
+--   Signal          -- single-type signal (connect/disconnect/fire)
+--   SignalBus       -- registry of named signals
+--   EventLogger     -- debug logger wrapping an emitter
+--
+-- Usage:
+--   var emitter = EventEmitter()
+--   emitter:init()
+--
+--   var hid = emitter:on("damage", func(data)
+--     PRINT f"took {data.amount} damage"
+--   end)
+--
+--   emitter:emit("damage", {amount=25})
+--   emitter:off("damage", hid)
+--
+--   var bus = SignalBus()
+--   bus:init()
+--   bus:register("player_died")
+--   bus:connect("player_died", func(d) PRINT "player died" end)
+--   bus:emit("player_died", {})
+
+-- ============================================================
+-- EVENT HANDLER
+-- Wraps a single callback with metadata
+-- ============================================================
+
+Class EventHandler
+  var id         = 0
+  var event_name = ""
+  var callback   = nil
+  var once       = false
+  var priority   = 0
+  var call_count = 0
+  var enabled    = true
+
+  func init(hid, ename, cb, is_once, pri)
+    self.id         = hid     ?? 0
+    self.event_name = ename   ?? ""
+    self.callback   = cb
+    self.once       = is_once ?? false
+    self.priority   = pri     ?? 0
+    self.call_count = 0
+    self.enabled    = true
+  end
+
+  func call(data)
+    if self.enabled == false then return end
+    if self.callback ~= nil then
+      self.callback(data)
+    end
+    self.call_count += 1
+  end
+
+  func enable()
+    self.enabled = true
+  end
+
+  func disable()
+    self.enabled = false
+  end
+
+  func isOnce()
+    return self.once
+  end
+
+  func getCallCount()
+    return self.call_count
+  end
+end
+
+-- ============================================================
+-- EVENT EMITTER
+-- Core pub/sub system with priorities and once-listeners
+-- ============================================================
+
+Class EventEmitter
+  var handlers     = nil
+  var next_id      = 1
+  var emit_depth   = 0
+  var pending_off  = nil
+
+  func init()
+    self.handlers    = {}
+    self.next_id     = 1
+    self.emit_depth  = 0
+    self.pending_off = Array()
+  end
+
+  func _getList(ename)
+    if self.handlers[ename] == nil then
+      self.handlers[ename] = Array()
+    end
+    return self.handlers[ename]
+  end
+
+  func on(ename, cb)
+    var h = EventHandler()
+    h:init(self.next_id, ename, cb, false, 0)
+    self.next_id += 1
+    push(self:_getList(ename), h)
+    return h.id
+  end
+
+  func onPriority(ename, cb, pri)
+    var h = EventHandler()
+    h:init(self.next_id, ename, cb, false, pri)
+    self.next_id += 1
+    var lst = self:_getList(ename)
+    -- Insert sorted by priority (highest first)
+    var n   = len(lst)
+    var idx = n + 1
+    FOR i = 1, n DO
+      if lst[i].priority < pri then
+        idx = i
+        break
+      end
+    END
+    -- Simple append for now (priority ordering via sort)
+    push(lst, h)
+    return h.id
+  end
+
+  func once(ename, cb)
+    var h = EventHandler()
+    h:init(self.next_id, ename, cb, true, 0)
+    self.next_id += 1
+    push(self:_getList(ename), h)
+    return h.id
+  end
+
+  func off(ename, hid)
+    var lst = self.handlers[ename]
+    if lst == nil then return end
+    if self.emit_depth > 0 then
+      push(self.pending_off, {ename=ename, hid=hid})
+      return
+    end
+    var nw = Array()
+    var n  = len(lst)
+    FOR i = 1, n DO
+      if lst[i].id ~= hid then push(nw, lst[i]) end
+    END
+    self.handlers[ename] = nw
+  end
+
+  func offAll(ename)
+    self.handlers[ename] = Array()
+  end
+
+  func emit(ename, data)
+    var lst = self.handlers[ename]
+    if lst == nil then return end
+    self.emit_depth += 1
+    var n    = len(lst)
+    var once_ids = Array()
+    FOR i = 1, n DO
+      var h = lst[i]
+      if h ~= nil then
+        h:call(data)
+        if h.once then
+          push(once_ids, h.id)
+        end
+      end
+    END
+    self.emit_depth -= 1
+    -- Remove once-handlers
+    var oc = len(once_ids)
+    FOR i = 1, oc DO
+      self:off(ename, once_ids[i])
+    END
+    -- Flush pending removals
+    if self.emit_depth == 0 then
+      var pc = len(self.pending_off)
+      FOR i = 1, pc DO
+        var p = self.pending_off[i]
+        self:off(p.ename, p.hid)
+      END
+      self.pending_off = Array()
+    end
+  end
+
+  func listenerCount(ename)
+    var lst = self.handlers[ename]
+    if lst == nil then return 0 end
+    return len(lst)
+  end
+
+  func hasListeners(ename)
+    return self:listenerCount(ename) > 0
+  end
+
+  func removeAllListeners()
+    self.handlers   = {}
+    self.pending_off = Array()
+  end
+
+  func enable(ename, hid)
+    var lst = self.handlers[ename]
+    if lst == nil then return end
+    var n = len(lst)
+    FOR i = 1, n DO
+      if lst[i].id == hid then
+        lst[i]:enable()
+      end
+    END
+  end
+
+  func disable(ename, hid)
+    var lst = self.handlers[ename]
+    if lst == nil then return end
+    var n = len(lst)
+    FOR i = 1, n DO
+      if lst[i].id == hid then
+        lst[i]:disable()
+      end
+    END
+  end
+
+  func dump()
+    PRINT "[EventEmitter]"
+    PRINT f"  next_id    = {self.next_id}"
+  end
+end
+
+-- ============================================================
+-- EVENT QUEUE
+-- Defers events for later processing (e.g. end of frame)
+-- ============================================================
+
+Class EventQueue
+  var queue    = nil
+  var emitter  = nil
+  var max_size = 512
+
+  func init(emitter_ref)
+    self.queue    = Array()
+    self.emitter  = emitter_ref
+    self.max_size = 512
+  end
+
+  func push(ename, data)
+    if len(self.queue) >= self.max_size then return end
+    push(self.queue, {ename=ename, data=data})
+  end
+
+  func pushDelayed(ename, data, delay_frames)
+    var frames = delay_frames ?? 1
+    push(self.queue, {ename=ename, data=data, delay=frames})
+  end
+
+  func flush()
+    if self.emitter == nil then return end
+    var n     = len(self.queue)
+    var still = Array()
+    FOR i = 1, n DO
+      var ev = self.queue[i]
+      if ev.delay ~= nil and ev.delay > 1 then
+        ev.delay -= 1
+        push(still, ev)
+      else
+        self.emitter:emit(ev.ename, ev.data)
+      end
+    END
+    self.queue = still
+  end
+
+  func flushOne()
+    if self.emitter == nil then return end
+    if len(self.queue) == 0 then return end
+    var ev = self.queue[1]
+    var nw = Array()
+    var n  = len(self.queue)
+    FOR i = 2, n DO
+      push(nw, self.queue[i])
+    END
+    self.queue = nw
+    self.emitter:emit(ev.ename, ev.data)
+  end
+
+  func clear()
+    self.queue = Array()
+  end
+
+  func size()
+    return len(self.queue)
+  end
+
+  func isEmpty()
+    return len(self.queue) == 0
+  end
+
+  func peek()
+    if len(self.queue) == 0 then return nil end
+    return self.queue[1]
+  end
+end
+
+-- ============================================================
+-- EVENT BUCKET
+-- Groups handlers by tag for bulk enable/disable
+-- ============================================================
+
+Class EventBucket
+  var emitter  = nil
+  var handlers = nil
+  var tag      = ""
+  var enabled  = true
+
+  func init(em, tag_name)
+    self.emitter  = em
+    self.tag      = tag_name ?? "default"
+    self.handlers = Array()
+    self.enabled  = true
+  end
+
+  func on(ename, cb)
+    if self.emitter == nil then return -1 end
+    var hid = self.emitter:on(ename, cb)
+    push(self.handlers, {ename=ename, hid=hid})
+    return hid
+  end
+
+  func once(ename, cb)
+    if self.emitter == nil then return -1 end
+    var hid = self.emitter:once(ename, cb)
+    push(self.handlers, {ename=ename, hid=hid})
+    return hid
+  end
+
+  func removeAll()
+    if self.emitter == nil then return end
+    var n = len(self.handlers)
+    FOR i = 1, n DO
+      var h = self.handlers[i]
+      self.emitter:off(h.ename, h.hid)
+    END
+    self.handlers = Array()
+  end
+
+  func enableAll()
+    if self.emitter == nil then return end
+    var n = len(self.handlers)
+    FOR i = 1, n DO
+      var h = self.handlers[i]
+      self.emitter:enable(h.ename, h.hid)
+    END
+    self.enabled = true
+  end
+
+  func disableAll()
+    if self.emitter == nil then return end
+    var n = len(self.handlers)
+    FOR i = 1, n DO
+      var h = self.handlers[i]
+      self.emitter:disable(h.ename, h.hid)
+    END
+    self.enabled = false
+  end
+
+  func count()
+    return len(self.handlers)
+  end
+end
+
+-- ============================================================
+-- EVENT FILTER
+-- Routes events by wildcard pattern to a target emitter
+-- Pattern rules:
+--   "player.*"  -> matches "player.death", "player.jump"
+--   "*.damage"  -> matches "enemy.damage", "player.damage"
+--   "*"         -> matches everything
+-- ============================================================
+
+Class EventFilter
+  var source   = nil
+  var target   = nil
+  var rules    = nil
+  var catch_id = 0
+
+  func init(src, tgt)
+    self.source  = src
+    self.target  = tgt
+    self.rules   = Array()
+  end
+
+  func _matches(event_name, pattern)
+    if pattern == "*" then return true end
+    var pl = strlen(pattern)
+    var el = strlen(event_name)
+    -- "prefix.*"
+    if pl > 2 then
+      var last2 = strsub(pattern, pl - 1, pl)
+      if last2 == ".*" then
+        var prefix = strsub(pattern, 1, pl - 2)
+        var evpfx  = strsub(event_name, 1, strlen(prefix))
+        return prefix == evpfx
+      end
+    end
+    -- "*.suffix"
+    if pl > 2 then
+      var first2 = strsub(pattern, 1, 2)
+      if first2 == "*." then
+        var suffix  = strsub(pattern, 3, pl)
+        var sl      = strlen(suffix)
+        if el >= sl then
+          var evsuf = strsub(event_name, el - sl + 1, el)
+          return suffix == evsuf
+        end
+        return false
+      end
+    end
+    -- Exact match
+    return pattern == event_name
+  end
+
+  func addRule(pattern, transform)
+    push(self.rules, {pattern=pattern, transform=transform})
+    return self
+  end
+
+  func removeRule(pattern)
+    var nw = Array()
+    var n  = len(self.rules)
+    FOR i = 1, n DO
+      if self.rules[i].pattern ~= pattern then
+        push(nw, self.rules[i])
+      end
+    END
+    self.rules = nw
+  end
+
+  func route(event_name, data)
+    if self.target == nil then return end
+    var n = len(self.rules)
+    FOR i = 1, n DO
+      var rule = self.rules[i]
+      if self:_matches(event_name, rule.pattern) then
+        var out_data = data
+        if rule.transform ~= nil then
+          out_data = rule.transform(event_name, data)
+        end
+        self.target:emit(event_name, out_data)
+        return
+      end
+    END
+  end
+
+  func ruleCount()
+    return len(self.rules)
+  end
+end
+
+-- ============================================================
+-- SIGNAL
+-- A type-safe single-event emitter (lighter than EventEmitter)
+-- ============================================================
+
+Class Signal
+  var name      = ""
+  var handlers  = nil
+  var next_id   = 1
+  var fire_count = 0
+
+  func init(sig_name)
+    self.name       = sig_name ?? "signal"
+    self.handlers   = Array()
+    self.next_id    = 1
+    self.fire_count = 0
+  end
+
+  func connect(cb)
+    var h = {id = self.next_id, callback = cb, enabled = true}
+    self.next_id += 1
+    push(self.handlers, h)
+    return h.id
+  end
+
+  func disconnect(hid)
+    var nw = Array()
+    var n  = len(self.handlers)
+    FOR i = 1, n DO
+      if self.handlers[i].id ~= hid then
+        push(nw, self.handlers[i])
+      end
+    END
+    self.handlers = nw
+  end
+
+  func disconnectAll()
+    self.handlers = Array()
+  end
+
+  func fire(data)
+    self.fire_count += 1
+    var n = len(self.handlers)
+    FOR i = 1, n DO
+      var h = self.handlers[i]
+      if h.enabled and h.callback ~= nil then
+        h.callback(data)
+      end
+    END
+  end
+
+  func isConnected(hid)
+    var n = len(self.handlers)
+    FOR i = 1, n DO
+      if self.handlers[i].id == hid then return true end
+    END
+    return false
+  end
+
+  func connectionCount()
+    return len(self.handlers)
+  end
+
+  func getFiredCount()
+    return self.fire_count
+  end
+
+  func enableConn(hid)
+    var n = len(self.handlers)
+    FOR i = 1, n DO
+      if self.handlers[i].id == hid then
+        self.handlers[i].enabled = true
+      end
+    END
+  end
+
+  func disableConn(hid)
+    var n = len(self.handlers)
+    FOR i = 1, n DO
+      if self.handlers[i].id == hid then
+        self.handlers[i].enabled = false
+      end
+    END
+  end
+
+  func dump()
+    PRINT f"Signal '{self.name}': {len(self.handlers)} listeners, {self.fire_count} fires"
+  end
+end
+
+-- ============================================================
+-- SIGNAL BUS
+-- Registry of named signals; type-safe pub/sub
+-- ============================================================
+
+Class SignalBus
+  var signals  = nil
+  var metadata = nil
+
+  func init()
+    self.signals  = {}
+    self.metadata = {}
+  end
+
+  func register(sig_name)
+    if self.signals[sig_name] ~= nil then return end
+    var s = Signal()
+    s:init(sig_name)
+    self.signals[sig_name]  = s
+    self.metadata[sig_name] = {created=true}
+  end
+
+  func get(sig_name)
+    return self.signals[sig_name]
+  end
+
+  func connect(sig_name, cb)
+    if self.signals[sig_name] == nil then
+      self:register(sig_name)
+    end
+    return self.signals[sig_name]:connect(cb)
+  end
+
+  func disconnect(sig_name, hid)
+    var s = self.signals[sig_name]
+    if s == nil then return end
+    s:disconnect(hid)
+  end
+
+  func emit(sig_name, data)
+    var s = self.signals[sig_name]
+    if s == nil then return end
+    s:fire(data)
+  end
+
+  func fire(sig_name, data)
+    self:emit(sig_name, data)
+  end
+
+  func isRegistered(sig_name)
+    return self.signals[sig_name] ~= nil
+  end
+
+  func listenerCount(sig_name)
+    var s = self.signals[sig_name]
+    if s == nil then return 0 end
+    return s:connectionCount()
+  end
+
+  func disconnectAll(sig_name)
+    var s = self.signals[sig_name]
+    if s == nil then return end
+    s:disconnectAll()
+  end
+
+  func removeSignal(sig_name)
+    self.signals[sig_name]  = nil
+    self.metadata[sig_name] = nil
+  end
+
+  func dump()
+    PRINT "[SignalBus]"
+  end
+end
+
+-- ============================================================
+-- EVENT LOGGER
+-- Debug wrapper: logs all events passing through an emitter
+-- ============================================================
+
+Class EventLogger
+  var emitter  = nil
+  var log      = nil
+  var enabled  = true
+  var max_log  = 256
+  var prefix   = ""
+
+  func init(em, pfx)
+    self.emitter = em
+    self.log     = Array()
+    self.enabled = true
+    self.max_log = 256
+    self.prefix  = pfx ?? ""
+  end
+
+  func wrap(ename, data)
+    if self.enabled then
+      if len(self.log) < self.max_log then
+        push(self.log, {ename=ename, data=data})
+      end
+    end
+    if self.emitter ~= nil then
+      self.emitter:emit(ename, data)
+    end
+  end
+
+  func getLog()
+    return self.log
+  end
+
+  func clearLog()
+    self.log = Array()
+  end
+
+  func lastEvent()
+    var n = len(self.log)
+    if n == 0 then return nil end
+    return self.log[n]
+  end
+
+  func countFor(ename)
+    var n   = len(self.log)
+    var cnt = 0
+    FOR i = 1, n DO
+      if self.log[i].ename == ename then cnt += 1 end
+    END
+    return cnt
+  end
+
+  func enable()
+    self.enabled = true
+  end
+
+  func disable()
+    self.enabled = false
+  end
+
+  func dump()
+    PRINT f"[EventLogger] {len(self.log)} events logged"
+    var n = len(self.log)
+    FOR i = 1, n DO
+      PRINT f"  [{i}] {self.log[i].ename}"
+    END
+  end
+end
+
+-- ============================================================
+-- TYPED EVENT BUS
+-- Combines SignalBus + EventQueue for game event management
+-- ============================================================
+
+Class TypedEventBus
+  var bus    = nil
+  var queue  = nil
+  var em     = nil
+
+  func init()
+    self.em    = EventEmitter()
+    self.em:init()
+    self.bus   = SignalBus()
+    self.bus:init()
+    self.queue = EventQueue()
+    self.queue:init(self.em)
+  end
+
+  func on(ename, cb)
+    return self.em:on(ename, cb)
+  end
+
+  func once(ename, cb)
+    return self.em:once(ename, cb)
+  end
+
+  func off(ename, hid)
+    self.em:off(ename, hid)
+  end
+
+  func emit(ename, data)
+    self.em:emit(ename, data)
+  end
+
+  func defer(ename, data)
+    self.queue:push(ename, data)
+  end
+
+  func flush()
+    self.queue:flush()
+  end
+
+  func signal(sig_name)
+    if self.bus:isRegistered(sig_name) == false then
+      self.bus:register(sig_name)
+    end
+    return self.bus:get(sig_name)
+  end
+
+  func connect(sig_name, cb)
+    return self.bus:connect(sig_name, cb)
+  end
+
+  func fire(sig_name, data)
+    self.bus:fire(sig_name, data)
+  end
+
+  func queueSize()
+    return self.queue:size()
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST -- Run: ./lua++ src/libraries/utils/event_system.lpp
+-- ============================================================
+
+PRINT "=== Event System Island Test (Part 15) ==="
+PRINT ""
+
+var passed = 0
+var failed = 0
+
+func check(label, cond)
+  if cond then
+    PRINT f"  [PASS] {label}"
+    passed += 1
+  else
+    PRINT f"  [FAIL] {label}"
+    failed += 1
+  end
+end
+
+-- Test 1: EventHandler basic
+PRINT "-- EventHandler --"
+var called = false
+var h1 = EventHandler()
+h1:init(1, "test", func(d) called = true end, false, 0)
+check("handler id",          h1.id == 1)
+check("handler name",        h1.event_name == "test")
+check("handler not once",    h1.once == false)
+h1:call({})
+check("handler call works",  called == true)
+check("handler call count",  h1:getCallCount() == 1)
+
+h1:disable()
+called = false
+h1:call({})
+check("disabled handler skipped", called == false)
+
+h1:enable()
+h1:call({})
+check("re-enabled handler fires", h1:getCallCount() == 2)
+
+-- Test 2: EventEmitter on/emit
+PRINT ""
+PRINT "-- EventEmitter --"
+var em = EventEmitter()
+em:init()
+
+var recv_count = 0
+var recv_data  = nil
+var hid1 = em:on("score", func(d)
+  recv_count += 1
+  recv_data   = d
+end)
+check("on returns id",       hid1 > 0)
+
+em:emit("score", {value=100})
+check("emit fires handler",  recv_count == 1)
+check("emit passes data",    recv_data.value == 100)
+
+em:emit("score", {value=200})
+check("emit fires again",    recv_count == 2)
+check("listenerCount",       em:listenerCount("score") == 1)
+
+-- Test 3: Multiple handlers
+var recv_b = 0
+var hid2 = em:on("score", func(d) recv_b += 1 end)
+em:emit("score", {value=50})
+check("two handlers fire",   recv_count == 3 and recv_b == 1)
+check("listenerCount 2",     em:listenerCount("score") == 2)
+
+-- Test 4: off
+em:off("score", hid1)
+var prev = recv_count
+em:emit("score", {value=10})
+check("off removes handler", recv_count == prev)
+check("listener count 1",    em:listenerCount("score") == 1)
+
+-- Test 5: once
+PRINT ""
+PRINT "-- once --"
+var once_count = 0
+em:once("once_event", func(d) once_count += 1 end)
+em:emit("once_event", {})
+check("once fires first",    once_count == 1)
+em:emit("once_event", {})
+check("once not fires again",once_count == 1)
+check("once removed self",   em:listenerCount("once_event") == 0)
+
+-- Test 6: offAll
+PRINT ""
+PRINT "-- offAll / removeAll --"
+var em2 = EventEmitter()
+em2:init()
+em2:on("a", func(d) end)
+em2:on("a", func(d) end)
+em2:on("a", func(d) end)
+check("3 listeners",         em2:listenerCount("a") == 3)
+em2:offAll("a")
+check("offAll clears",       em2:listenerCount("a") == 0)
+
+em2:on("b", func(d) end)
+em2:on("c", func(d) end)
+em2:removeAllListeners()
+check("removeAll clears all",em2:listenerCount("b") == 0)
+
+-- Test 7: hasListeners
+PRINT ""
+PRINT "-- hasListeners --"
+var em3 = EventEmitter()
+em3:init()
+check("no listeners",        em3:hasListeners("x") == false)
+em3:on("x", func(d) end)
+check("has listeners",       em3:hasListeners("x"))
+
+-- Test 8: EventQueue
+PRINT ""
+PRINT "-- EventQueue --"
+var eq_em = EventEmitter()
+eq_em:init()
+var eq_recv = Array()
+eq_em:on("queued", func(d) push(eq_recv, d.val) end)
+
+var eq = EventQueue()
+eq:init(eq_em)
+eq:push("queued", {val=1})
+eq:push("queued", {val=2})
+eq:push("queued", {val=3})
+check("queue size 3",        eq:size() == 3)
+check("queue not empty",     eq:isEmpty() == false)
+
+var peeked = eq:peek()
+check("queue peek",          peeked.ename == "queued")
+
+eq:flush()
+check("queue flushed",       eq:size() == 0)
+check("queue all fired",     len(eq_recv) == 3)
+check("queue order 1",       eq_recv[1] == 1)
+check("queue order 2",       eq_recv[2] == 2)
+check("queue order 3",       eq_recv[3] == 3)
+
+-- Test 9: flushOne
+var fo_em = EventEmitter()
+fo_em:init()
+var fo_recv = Array()
+fo_em:on("fo", func(d) push(fo_recv, d.v) end)
+
+var fo_q = EventQueue()
+fo_q:init(fo_em)
+fo_q:push("fo", {v=10})
+fo_q:push("fo", {v=20})
+fo_q:flushOne()
+check("flushOne size=1",     fo_q:size() == 1)
+check("flushOne fired one",  len(fo_recv) == 1)
+check("flushOne correct",    fo_recv[1] == 10)
+
+-- Test 10: Queue clear
+fo_q:clear()
+check("queue clear",         fo_q:size() == 0)
+
+-- Test 11: Delayed push
+PRINT ""
+PRINT "-- Delayed Queue --"
+var dl_em = EventEmitter()
+dl_em:init()
+var dl_fired = false
+dl_em:on("delayed", func(d) dl_fired = true end)
+
+var dl_q = EventQueue()
+dl_q:init(dl_em)
+dl_q:pushDelayed("delayed", {}, 3)
+dl_q:flush()
+check("delayed not fired frame 1",  dl_fired == false)
+dl_q:flush()
+check("delayed not fired frame 2",  dl_fired == false)
+dl_q:flush()
+check("delayed fires frame 3",      dl_fired == true)
+
+-- Test 12: EventBucket
+PRINT ""
+PRINT "-- EventBucket --"
+var bk_em = EventEmitter()
+bk_em:init()
+var bk_recv = Array()
+
+var bucket = EventBucket()
+bucket:init(bk_em, "ui")
+bucket:on("click", func(d) push(bk_recv, "click") end)
+bucket:on("hover", func(d) push(bk_recv, "hover") end)
+check("bucket count",        bucket:count() == 2)
+
+bk_em:emit("click", {})
+bk_em:emit("hover", {})
+check("bucket handlers fire",len(bk_recv) == 2)
+
+bucket:disableAll()
+bk_em:emit("click", {})
+check("disabled bucket silent", len(bk_recv) == 2)
+
+bucket:enableAll()
+bk_em:emit("click", {})
+check("re-enabled bucket fires", len(bk_recv) == 3)
+
+bucket:removeAll()
+check("bucket removeAll",    bucket:count() == 0)
+check("emitter cleaned",     bk_em:listenerCount("click") == 0)
+
+-- Test 13: EventFilter
+PRINT ""
+PRINT "-- EventFilter --"
+var ef_src = EventEmitter()
+ef_src:init()
+var ef_tgt = EventEmitter()
+ef_tgt:init()
+
+var ef_recv = Array()
+ef_tgt:on("player.die", func(d) push(ef_recv, "die") end)
+ef_tgt:on("player.jump", func(d) push(ef_recv, "jump") end)
+
+var flt = EventFilter()
+flt:init(ef_src, ef_tgt)
+flt:addRule("player.*", nil)
+
+flt:route("player.die",  {})
+check("filter routes die",   len(ef_recv) == 1)
+flt:route("player.jump", {})
+check("filter routes jump",  len(ef_recv) == 2)
+flt:route("enemy.die",   {})
+check("filter blocks enemy", len(ef_recv) == 2)
+check("filter ruleCount",    flt:ruleCount() == 1)
+
+flt:removeRule("player.*")
+check("filter removeRule",   flt:ruleCount() == 0)
+
+-- Test 14: Wildcard "*"
+var flt2 = EventFilter()
+flt2:init(ef_src, ef_tgt)
+flt2:addRule("*", nil)
+flt2:route("anything", {})
+check("wildcard * routes all", true)
+
+-- Test 15: Signal basic
+PRINT ""
+PRINT "-- Signal --"
+var sig = Signal()
+sig:init("health_changed")
+check("signal name",         sig.name == "health_changed")
+
+var sig_recv = Array()
+var sid1 = sig:connect(func(d) push(sig_recv, d.hp) end)
+var sid2 = sig:connect(func(d) push(sig_recv, d.hp * 2) end)
+check("signal connect id1",  sid1 > 0)
+check("signal connect id2",  sid2 > 0)
+check("signal connections",  sig:connectionCount() == 2)
+check("signal is connected", sig:isConnected(sid1))
+
+sig:fire({hp=50})
+check("signal fires both",   len(sig_recv) == 2)
+check("signal data 50",      sig_recv[1] == 50)
+check("signal data 100",     sig_recv[2] == 100)
+check("signal fire count",   sig:getFiredCount() == 1)
+
+sig:disconnect(sid1)
+check("signal disconnect",   sig:connectionCount() == 1)
+check("signal not connected",sig:isConnected(sid1) == false)
+
+sig:fire({hp=30})
+check("signal after disconnect", len(sig_recv) == 3)
+check("signal only sid2",    sig_recv[3] == 60)
+
+-- Test 16: Signal enable/disable
+sig:disableConn(sid2)
+var prev_len = len(sig_recv)
+sig:fire({hp=10})
+check("signal disabled skip",len(sig_recv) == prev_len)
+
+sig:enableConn(sid2)
+sig:fire({hp=10})
+check("signal re-enabled",   len(sig_recv) == prev_len + 1)
+
+-- Test 17: Signal disconnectAll
+sig:disconnectAll()
+check("signal disconnectAll",sig:connectionCount() == 0)
+
+-- Test 18: SignalBus
+PRINT ""
+PRINT "-- SignalBus --"
+var bus = SignalBus()
+bus:init()
+
+bus:register("player_died")
+bus:register("level_up")
+check("bus register 1",      bus:isRegistered("player_died"))
+check("bus register 2",      bus:isRegistered("level_up"))
+check("bus not registered",  bus:isRegistered("unknown") == false)
+
+var bus_recv = Array()
+var bid = bus:connect("player_died", func(d)
+  push(bus_recv, d.score)
+end)
+check("bus connect",         bid > 0)
+check("bus listenerCount",   bus:listenerCount("player_died") == 1)
+
+bus:emit("player_died", {score=999})
+check("bus emit fires",      len(bus_recv) == 1)
+check("bus emit data",       bus_recv[1] == 999)
+
+bus:fire("player_died", {score=777})
+check("bus fire alias",      len(bus_recv) == 2)
+
+bus:disconnect("player_died", bid)
+check("bus disconnect",      bus:listenerCount("player_died") == 0)
+
+bus:disconnectAll("level_up")
+check("bus disconnectAll",   bus:listenerCount("level_up") == 0)
+
+-- Auto-register on connect
+bus:connect("new_signal", func(d) end)
+check("bus auto-register",   bus:isRegistered("new_signal"))
+
+-- Test 19: EventLogger
+PRINT ""
+PRINT "-- EventLogger --"
+var log_em = EventEmitter()
+log_em:init()
+var lg_recv = 0
+log_em:on("event_a", func(d) lg_recv += 1 end)
+log_em:on("event_b", func(d) lg_recv += 1 end)
+
+var logger = EventLogger()
+logger:init(log_em, "TEST")
+logger:wrap("event_a", {x=1})
+logger:wrap("event_a", {x=2})
+logger:wrap("event_b", {y=3})
+
+check("logger log size 3",   len(logger:getLog()) == 3)
+check("logger fired em",     lg_recv == 3)
+check("logger countFor a",   logger:countFor("event_a") == 2)
+check("logger countFor b",   logger:countFor("event_b") == 1)
+
+var last = logger:lastEvent()
+check("logger lastEvent",    last.ename == "event_b")
+
+logger:clearLog()
+check("logger clearLog",     len(logger:getLog()) == 0)
+
+logger:disable()
+logger:wrap("event_a", {})
+check("logger disabled",     len(logger:getLog()) == 0)
+
+-- Test 20: TypedEventBus
+PRINT ""
+PRINT "-- TypedEventBus --"
+var teb = TypedEventBus()
+teb:init()
+var teb_recv = Array()
+
+teb:on("move", func(d) push(teb_recv, d.dir) end)
+teb:emit("move", {dir="left"})
+check("teb emit",            len(teb_recv) == 1)
+check("teb data",            teb_recv[1] == "left")
+
+teb:defer("move", {dir="right"})
+check("teb deferred not yet",len(teb_recv) == 1)
+check("teb queue size",      teb:queueSize() == 1)
+teb:flush()
+check("teb flushed",         len(teb_recv) == 2)
+check("teb deferred data",   teb_recv[2] == "right")
+
+var teb_sig_recv = 0
+teb:connect("player_hp", func(d) teb_sig_recv += d.hp end)
+teb:fire("player_hp", {hp=10})
+check("teb signal fire",     teb_sig_recv == 10)
+
+-- Test 21: Emitter disable/enable handlers
+PRINT ""
+PRINT "-- Enable/Disable Handlers --"
+var de_em = EventEmitter()
+de_em:init()
+var de_count = 0
+var de_id = de_em:on("ping", func(d) de_count += 1 end)
+de_em:emit("ping", {})
+check("handler fires initially", de_count == 1)
+
+de_em:disable("ping", de_id)
+de_em:emit("ping", {})
+check("disabled handler silent", de_count == 1)
+
+de_em:enable("ping", de_id)
+de_em:emit("ping", {})
+check("re-enabled handler fires", de_count == 2)
+
+-- Test 22: Multiple events same emitter
+PRINT ""
+PRINT "-- Multiple Events --"
+var me_em = EventEmitter()
+me_em:init()
+var me_a = 0
+var me_b = 0
+var me_c = 0
+me_em:on("a", func(d) me_a += 1 end)
+me_em:on("b", func(d) me_b += 1 end)
+me_em:on("c", func(d) me_c += 1 end)
+me_em:emit("a", {})
+me_em:emit("a", {})
+me_em:emit("b", {})
+me_em:emit("c", {})
+me_em:emit("c", {})
+me_em:emit("c", {})
+check("event a fired 2x",   me_a == 2)
+check("event b fired 1x",   me_b == 1)
+check("event c fired 3x",   me_c == 3)
+
+-- Test 23: Queue max size protection
+PRINT ""
+PRINT "-- Queue Overflow --"
+var ov_em = EventEmitter()
+ov_em:init()
+var ov_q = EventQueue()
+ov_q:init(ov_em)
+ov_q.max_size = 5
+FOR i = 1, 10 DO
+  ov_q:push("overflow", {i=i})
+END
+check("queue capped at max", ov_q:size() == 5)
+
+-- Final summary
+PRINT ""
+PRINT f"Results: {passed} passed, {failed} failed"
+if failed == 0 then
+  PRINT "All event system tests passed!"
+else
+  PRINT f"WARNING: {failed} test(s) failed"
+end

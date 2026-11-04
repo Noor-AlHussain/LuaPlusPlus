@@ -1,0 +1,195 @@
+-- Lua++ String Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 04 -- utils/string.lpp
+--
+-- String utilities for game development:
+-- parsing, formatting, pattern matching, localization
+
+Class StringUtils
+    static func trim(s)
+        var start = 1
+        var stop  = strlen(s)
+        WHILE start <= stop and strsub(s, start, start) == " " DO
+            start = start + 1
+        END
+        WHILE stop >= start and strsub(s, stop, stop) == " " DO
+            stop = stop - 1
+        END
+        IF start > stop THEN return "" END
+        return strsub(s, start, stop)
+    end
+
+    static func startsWith(s, prefix)
+        IF strlen(prefix) > strlen(s) THEN return false END
+        return strsub(s, 1, strlen(prefix)) == prefix
+    end
+
+    static func endsWith(s, suffix)
+        var slen = strlen(s)
+        var plen = strlen(suffix)
+        IF plen > slen THEN return false END
+        return strsub(s, slen - plen + 1, slen) == suffix
+    end
+
+    static func contains(s, sub)
+        var slen = strlen(s)
+        var plen = strlen(sub)
+        IF plen > slen THEN return false END
+        FOR i = 1, slen - plen + 1 DO
+            IF strsub(s, i, i + plen - 1) == sub THEN return true END
+        END
+        return false
+    end
+
+    static func split(s, sep)
+        var result = ArrayList()
+        var slen   = strlen(s)
+        var plen   = strlen(sep)
+        var start  = 1
+        FOR i = 1, slen DO
+            IF strsub(s, i, i + plen - 1) == sep THEN
+                result:push(strsub(s, start, i - 1))
+                start = i + plen
+            END
+        END
+        result:push(strsub(s, start, slen))
+        return result
+    end
+
+    static func replace(s, from, to)
+        var result = ""
+        var slen   = strlen(s)
+        var flen   = strlen(from)
+        var i      = 1
+        WHILE i <= slen DO
+            IF strsub(s, i, i + flen - 1) == from THEN
+                result = result .. to
+                i = i + flen
+            ELSE
+                result = result .. strsub(s, i, i)
+                i = i + 1
+            END
+        END
+        return result
+    end
+
+    static func repeat(s, n)
+        var result = ""
+        FOR i = 1, n DO result = result .. s END
+        return result
+    end
+
+    static func padLeft(s, width, char)
+        var c = char ?? " "
+        WHILE strlen(s) < width DO s = c .. s END
+        return s
+    end
+
+    static func padRight(s, width, char)
+        var c = char ?? " "
+        WHILE strlen(s) < width DO s = s .. c END
+        return s
+    end
+
+    static func toNumber(s)
+        return tonumber(s)
+    end
+
+    static func capitalize(s)
+        IF strlen(s) == 0 THEN return s END
+        return strupper(strsub(s, 1, 1)) .. strlower(strsub(s, 2, strlen(s)))
+    end
+
+    static func titleCase(s)
+        var words  = StringUtils.split(s, " ")
+        var result = ArrayList()
+        FOR i = 1, words.size DO
+            result:push(StringUtils.capitalize(words:get(i)))
+        END
+        var out = ""
+        FOR i = 1, result.size DO
+            IF i > 1 THEN out = out .. " " END
+            out = out .. result:get(i)
+        END
+        return out
+    end
+
+    static func isNumeric(s)
+        var n = tonumber(s)
+        return n != nil
+    end
+
+    static func isEmpty(s)
+        return s == nil or strlen(s) == 0
+    end
+
+    static func isBlank(s)
+        IF StringUtils.isEmpty(s) THEN return true END
+        return strlen(StringUtils.trim(s)) == 0
+    end
+
+    static func truncate(s, maxLen, suffix)
+        var suf = suffix ?? "..."
+        IF strlen(s) <= maxLen THEN return s END
+        return strsub(s, 1, maxLen - strlen(suf)) .. suf
+    end
+
+    static func countOccurrences(s, sub)
+        var count = 0
+        var slen  = strlen(s)
+        var plen  = strlen(sub)
+        FOR i = 1, slen - plen + 1 DO
+            IF strsub(s, i, i + plen - 1) == sub THEN
+                count = count + 1
+            END
+        END
+        return count
+    end
+
+    static func reverse(s)
+        var result = ""
+        FOR i = strlen(s), 1, -1 DO
+            result = result .. strsub(s, i, i)
+        END
+        return result
+    end
+
+    static func charCodeAt(s, i)
+        var c = strsub(s, i, i)
+        IF c == " "  THEN return 32 END
+        IF c == "!"  THEN return 33 END
+        IF c == "0"  THEN return 48 END
+        IF c == "A"  THEN return 65 END
+        IF c == "a"  THEN return 97 END
+        return 0
+    end
+
+    static func formatNumber(n, decimals)
+        var d = decimals ?? 0
+        IF d == 0 THEN return tostring(floor(n)) END
+        var factor = 10 ^ d
+        var rounded = floor(n * factor + 0.5) / factor
+        return tostring(rounded)
+    end
+
+    static func formatTime(seconds)
+        var m = floor(seconds / 60)
+        var s = floor(seconds - m * 60)
+        var ms = floor((seconds - floor(seconds)) * 100)
+        return f"{m}:{StringUtils.padLeft(tostring(s), 2, '0')}.{StringUtils.padLeft(tostring(ms), 2, '0')}"
+    end
+
+    static func formatScore(score)
+        var s   = tostring(floor(score))
+        var len = strlen(s)
+        var out = ""
+        FOR i = 1, len DO
+            IF i > 1 and (len - i + 1) % 3 == 0 THEN
+                out = out .. ","
+            END
+            out = out .. strsub(s, i, i)
+        END
+        return out
+    end
+end

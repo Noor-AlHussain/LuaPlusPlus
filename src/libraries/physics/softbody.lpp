@@ -1,0 +1,584 @@
+-- physics/softbody.lpp
+-- Lua++ Soft-Body Physics — Verlet integration for rope/cloth/deformables
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+--
+-- Self-contained by design (no cross-file `require` of
+-- physics/rigidbody.lpp or math/vector.lpp), matching this stdlib's
+-- existing convention of every file being independently
+-- runnable/testable on its own -- points here are plain x/y fields on
+-- VPoint, not a shared Vec2 type.
+--
+-- Verlet integration (rather than explicit velocity + force
+-- accumulation, as physics/rigidbody.lpp uses for rigid bodies) is
+-- the standard technique for rope/cloth/soft-body: it stores current
+-- and previous position instead of an explicit velocity, which makes
+-- distance constraints trivial to satisfy iteratively and keeps the
+-- whole system unconditionally stable even with many connected
+-- points and a coarse timestep -- exactly the properties rigid-body
+-- integration doesn't have but a rope made of 30 connected segments
+-- needs.
+--
+-- Classes:
+--   VPoint       -- one Verlet-integrated point (current + previous position)
+--   DistanceLink -- a constraint holding two VPoints at (approximately) a rest distance
+--   VerletBody   -- a full point+link system: simulate(), pin/unpin, tearing
+--   Rope         -- static builder: a VerletBody shaped as a chain
+--   Cloth        -- static builder: a VerletBody shaped as a grid
+
+-- ============================================================
+-- VPOINT -- one Verlet-integrated point
+-- ============================================================
+
+Class VPoint
+    var x = 0.0
+    var y = 0.0
+    var px = 0.0    -- previous-step position (implicitly encodes velocity)
+    var py = 0.0
+    var pinned = false
+
+    constructor(x, y, pinned)
+        self.x = x ?? 0.0
+        self.y = y ?? 0.0
+        self.px = self.x
+        self.py = self.y
+        self.pinned = pinned ?? false
+    end
+
+    -- Standard Verlet step: next = current + (current - previous) * damping + acceleration * dt^2.
+    -- A pinned point never moves, regardless of gravity/damping.
+    func integrate(dt, gravityX, gravityY, damping)
+        if self.pinned then return end
+        var velX = (self.x - self.px) * damping
+        var velY = (self.y - self.py) * damping
+        var newX = self.x + velX + gravityX * dt * dt
+        var newY = self.y + velY + gravityY * dt * dt
+        self.px = self.x
+        self.py = self.y
+        self.x = newX
+        self.y = newY
+    end
+
+    -- Directly moves this point (e.g. dragging it with the mouse).
+    -- Resets px/py to the new position too by default, so the point
+    -- doesn't suddenly "remember" a large velocity from the jump on
+    -- the next integrate() -- pass resetVelocity=false to preserve
+    -- whatever velocity it already had instead (e.g. for a point
+    -- being animated smoothly rather than teleported).
+    func setPosition(x, y, resetVelocity)
+        self.x = x
+        self.y = y
+        var reset = resetVelocity
+        if reset == nil then reset = true end
+        if reset then
+            self.px = x
+            self.py = y
+        end
+    end
+
+    func pin()
+        self.pinned = true
+    end
+
+    func unpin()
+        self.pinned = true
+        self.pinned = false
+    end
+end
+
+-- ============================================================
+-- DISTANCELINK -- a constraint between two VPoints
+-- ============================================================
+
+Class DistanceLink
+    var pointA = nil
+    var pointB = nil
+    var restLength = 0.0
+    var stiffness = 1.0    -- 0..1; 1.0 = corrects the full error every satisfy() call
+    var tearable = false
+    var tearThreshold = 2.0  -- link breaks once stretched beyond restLength * tearThreshold
+    var broken = false
+
+    constructor(pointA, pointB, restLength, stiffness, tearable, tearThreshold)
+        self.pointA = pointA
+        self.pointB = pointB
+        self.restLength = restLength ?? 0.0
+        self.stiffness = stiffness ?? 1.0
+        self.tearable = tearable ?? false
+        self.tearThreshold = tearThreshold ?? 2.0
+        self.broken = false
+    end
+
+    func currentLength()
+        var dx = self.pointB.x - self.pointA.x
+        var dy = self.pointB.y - self.pointA.y
+        return sqrt(dx * dx + dy * dy)
+    end
+
+    -- Pulls/pushes the two endpoints toward satisfying restLength, in
+    -- proportion to `stiffness`. A pinned endpoint contributes zero
+    -- movement itself -- ALL of the correction is applied to the
+    -- other (free) endpoint instead, so a rope anchored at one end
+    -- actually hangs from that anchor rather than the anchor drifting
+    -- toward the rope. If both endpoints are pinned, nothing moves
+    -- (as expected -- there's nothing free to correct). No-ops
+    -- entirely once `broken` is true.
+    func satisfy()
+        if self.broken then return end
+
+        var dx = self.pointB.x - self.pointA.x
+        var dy = self.pointB.y - self.pointA.y
+        var dist = sqrt(dx * dx + dy * dy)
+
+        if self.tearable and dist > self.restLength * self.tearThreshold then
+            self.broken = true
+            return
+        end
+
+        if dist < 0.000001 then return end
+
+        var diff = (dist - self.restLength) / dist
+        var offsetX = dx * diff * self.stiffness
+        var offsetY = dy * diff * self.stiffness
+
+        var aFree = not self.pointA.pinned
+        var bFree = not self.pointB.pinned
+
+        if aFree and bFree then
+            self.pointA.x = self.pointA.x + offsetX * 0.5
+            self.pointA.y = self.pointA.y + offsetY * 0.5
+            self.pointB.x = self.pointB.x - offsetX * 0.5
+            self.pointB.y = self.pointB.y - offsetY * 0.5
+        elseif aFree then
+            self.pointA.x = self.pointA.x + offsetX
+            self.pointA.y = self.pointA.y + offsetY
+        elseif bFree then
+            self.pointB.x = self.pointB.x - offsetX
+            self.pointB.y = self.pointB.y - offsetY
+        end
+        -- else: both pinned, nothing to do
+    end
+end
+
+-- ============================================================
+-- VERLETBODY -- a full point + link system
+-- ============================================================
+
+Class VerletBody
+    var points = nil          -- Array of VPoint
+    var links = nil            -- Array of DistanceLink
+    var damping = 0.99          -- per-step velocity retention (1.0 = no energy loss)
+    var constraintIterations = 8 -- how many satisfy() passes per simulate() call
+
+    constructor()
+        self.points = Array()
+        self.links = Array()
+        self.damping = 0.99
+        self.constraintIterations = 8
+    end
+
+    func addPoint(x, y, pinned)
+        var p = VPoint(x, y, pinned)
+        self.points:push(p)
+        return self.points:len()  -- 1-based index of the newly added point
+    end
+
+    func getPoint(index)
+        return self.points:get(index)
+    end
+
+    -- Links point indices `i` and `j`. If `restLength` is nil, uses
+    -- the two points' current distance apart as the rest length
+    -- (the common case: build the shape first, then link it exactly
+    -- as-built).
+    func addLink(i, j, restLength, stiffness, tearable, tearThreshold)
+        var a = self.points:get(i)
+        var b = self.points:get(j)
+        var rest = restLength
+        if rest == nil then
+            var dx = b.x - a.x
+            var dy = b.y - a.y
+            rest = sqrt(dx * dx + dy * dy)
+        end
+        self.links:push(DistanceLink(a, b, rest, stiffness, tearable, tearThreshold))
+        return self
+    end
+
+    func pin(index)
+        self.points:get(index):pin()
+    end
+
+    func unpin(index)
+        self.points:get(index):unpin()
+    end
+
+    func setPointPosition(index, x, y, resetVelocity)
+        self.points:get(index):setPosition(x, y, resetVelocity)
+    end
+
+    -- One physics step: integrates every (non-pinned) point forward
+    -- under gravity, then runs `constraintIterations` passes of every
+    -- non-broken link's :satisfy(). Multiple iterations are what make
+    -- a whole CHAIN of links converge toward every rest length at
+    -- once -- a single pass only directly fixes each link's own two
+    -- endpoints, so a long rope needs several passes for corrections
+    -- to propagate end-to-end.
+    func simulate(dt, gravityX, gravityY)
+        var gx = gravityX ?? 0.0
+        var gy = gravityY ?? 0.0
+
+        var i = 1
+        var n = self.points:len()
+        WHILE i <= n DO
+            self.points:get(i):integrate(dt, gx, gy, self.damping)
+            i += 1
+        END
+
+        var iter = 1
+        WHILE iter <= self.constraintIterations DO
+            var j = 1
+            var m = self.links:len()
+            WHILE j <= m DO
+                self.links:get(j):satisfy()
+                j += 1
+            END
+            iter += 1
+        END
+    end
+
+    -- Returns an Array() of {x=, y=} tables, one per point, in point
+    -- order -- for rendering (e.g. feeding into a line-strip or a
+    -- cloth mesh's vertex positions).
+    func getPositions()
+        var result = Array()
+        var i = 1
+        var n = self.points:len()
+        WHILE i <= n DO
+            var p = self.points:get(i)
+            result:push({x = p.x, y = p.y})
+            i += 1
+        END
+        return result
+    end
+
+    func pointCount()
+        return self.points:len()
+    end
+
+    func linkCount()
+        return self.links:len()
+    end
+
+    func brokenLinkCount()
+        var count = 0
+        var i = 1
+        var n = self.links:len()
+        WHILE i <= n DO
+            if self.links:get(i).broken then count = count + 1 end
+            i += 1
+        END
+        return count
+    end
+end
+
+-- ============================================================
+-- ROPE -- static builder for a chain-shaped VerletBody
+-- ============================================================
+
+Class Rope
+    -- Builds a straight chain of `segmentCount + 1` points from
+    -- (startX,startY) to (endX,endY), linked sequentially. If
+    -- `pinStart` is true, the first point is pinned (a rope hanging
+    -- from a fixed anchor); pass `pinEnd` true too for a rope
+    -- suspended at both ends (e.g. a rope bridge).
+    static func create(startX, startY, endX, endY, segmentCount, pinStart, pinEnd)
+        var body = VerletBody()
+        var segs = segmentCount ?? 10
+        var i = 0
+        WHILE i <= segs DO
+            var t = i / segs
+            var px = startX + (endX - startX) * t
+            var py = startY + (endY - startY) * t
+            var isPinned = false
+            if i == 0 and pinStart then isPinned = true end
+            if i == segs and pinEnd then isPinned = true end
+            body:addPoint(px, py, isPinned)
+            i += 1
+        END
+
+        var idx = 1
+        WHILE idx <= segs DO
+            body:addLink(idx, idx + 1, nil, 1.0, false, 2.0)
+            idx += 1
+        END
+
+        return body
+    end
+end
+
+-- ============================================================
+-- CLOTH -- static builder for a grid-shaped VerletBody
+-- ============================================================
+
+Class Cloth
+    -- Builds a `cols` x `rows` grid of points spaced `spacing` apart,
+    -- starting at (originX, originY), with structural links between
+    -- horizontal and vertical neighbors (a proper cloth also usually
+    -- wants diagonal "shear" links to resist skewing, added
+    -- separately below when `diagonals` is true). If `pinTopRow` is
+    -- true, every point in row 1 is pinned (cloth hanging from a rod).
+    static func create(originX, originY, cols, rows, spacing, pinTopRow, diagonals)
+        var body = VerletBody()
+        var useDiagonals = diagonals ?? false
+
+        var row = 0
+        WHILE row < rows DO
+            var col = 0
+            WHILE col < cols DO
+                var px = originX + col * spacing
+                var py = originY + row * spacing
+                var isPinned = (row == 0) and (pinTopRow == true)
+                body:addPoint(px, py, isPinned)
+                col += 1
+            END
+            row += 1
+        END
+
+        -- index helper: row/col (0-based) -> 1-based point index
+        var idxOf = func(r, c) return r * cols + c + 1 end
+
+        row = 0
+        WHILE row < rows DO
+            var col = 0
+            WHILE col < cols DO
+                var here = idxOf(row, col)
+                if col < cols - 1 then
+                    body:addLink(here, idxOf(row, col + 1), nil, 1.0, false, 2.0)
+                end
+                if row < rows - 1 then
+                    body:addLink(here, idxOf(row + 1, col), nil, 1.0, false, 2.0)
+                end
+                if useDiagonals and col < cols - 1 and row < rows - 1 then
+                    body:addLink(here, idxOf(row + 1, col + 1), nil, 1.0, false, 2.0)
+                    body:addLink(idxOf(row, col + 1), idxOf(row + 1, col), nil, 1.0, false, 2.0)
+                end
+                col += 1
+            END
+            row += 1
+        END
+
+        return body
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func sb_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func sb_approx(a, b, tol)
+    var t = tol ?? 0.01
+    return abs(a - b) < t
+end
+
+func sb_run_tests()
+    PRINT "=== physics/softbody.lpp self-tests ==="
+
+    -- Test 1: a point at rest with zero gravity and zero initial velocity doesn't move
+    var still = VPoint(5.0, 5.0, false)
+    still:integrate(0.016, 0.0, 0.0, 0.99)
+    sb_check("a resting point with no gravity stays put",
+        sb_approx(still.x, 5.0) and sb_approx(still.y, 5.0))
+
+    -- Test 2: an unpinned point falls under gravity
+    var falling = VPoint(0.0, 0.0, false)
+    falling:integrate(0.1, 0.0, 10.0, 1.0)
+    sb_check("an unpinned point falls under gravity", falling.y > 0.0)
+
+    -- Test 3: a pinned point never moves, even under gravity
+    var anchored = VPoint(0.0, 0.0, true)
+    anchored:integrate(0.1, 0.0, 100.0, 1.0)
+    sb_check("a pinned point does not move under gravity",
+        anchored.x == 0.0 and anchored.y == 0.0)
+
+    -- Test 4: a DistanceLink pulls two overstretched points closer together
+    var a1 = VPoint(0.0, 0.0, false)
+    var b1 = VPoint(20.0, 0.0, false)  -- rest length should be 10, currently at 20
+    var link1 = DistanceLink(a1, b1, 10.0, 1.0, false, 2.0)
+    link1:satisfy()
+    var newDist1 = link1:currentLength()
+    sb_check("an overstretched link pulls its endpoints closer together",
+        newDist1 < 20.0)
+
+    -- Test 5: a DistanceLink pushes two over-compressed points apart
+    var a2 = VPoint(0.0, 0.0, false)
+    var b2 = VPoint(2.0, 0.0, false)  -- rest length 10, currently at 2 (compressed)
+    var link2 = DistanceLink(a2, b2, 10.0, 1.0, false, 2.0)
+    link2:satisfy()
+    sb_check("an over-compressed link pushes its endpoints apart",
+        link2:currentLength() > 2.0)
+
+    -- Test 6: lower stiffness produces a smaller correction per satisfy() call
+    var aStiff = VPoint(0.0, 0.0, false)
+    var bStiff = VPoint(20.0, 0.0, false)
+    var stiffLink = DistanceLink(aStiff, bStiff, 10.0, 1.0, false, 2.0)
+    stiffLink:satisfy()
+    var stiffResult = stiffLink:currentLength()
+
+    var aSoft = VPoint(0.0, 0.0, false)
+    var bSoft = VPoint(20.0, 0.0, false)
+    var softLink = DistanceLink(aSoft, bSoft, 10.0, 0.2, false, 2.0)
+    softLink:satisfy()
+    var softResult = softLink:currentLength()
+    sb_check("lower stiffness corrects less per satisfy() call (stays farther from rest)",
+        abs(softResult - 10.0) > abs(stiffResult - 10.0))
+
+    -- Test 7: satisfying a link with one pinned endpoint moves ONLY the free point
+    var pinnedPt = VPoint(0.0, 0.0, true)
+    var freePt = VPoint(20.0, 0.0, false)
+    var anchoredLink = DistanceLink(pinnedPt, freePt, 10.0, 1.0, false, 2.0)
+    anchoredLink:satisfy()
+    sb_check("the pinned endpoint of a link never moves during satisfy()",
+        pinnedPt.x == 0.0 and pinnedPt.y == 0.0)
+    sb_check("all correction goes to the free endpoint when the other is pinned",
+        freePt.x < 20.0)
+
+    -- Test 8: a tearable link breaks once stretched beyond its tear threshold
+    var aTear = VPoint(0.0, 0.0, false)
+    var bTear = VPoint(10.0, 0.0, false)  -- rest 10, tearThreshold 1.5 -> breaks past 15
+    var tearLink = DistanceLink(aTear, bTear, 10.0, 1.0, true, 1.5)
+    tearLink:satisfy()
+    sb_check("a tearable link within its threshold does not break", not tearLink.broken)
+    bTear:setPosition(20.0, 0.0, true)  -- stretch it to 2x rest length, past the 1.5x threshold
+    tearLink:satisfy()
+    sb_check("a tearable link stretched past its threshold breaks", tearLink.broken)
+
+    -- Test 9: a broken link no longer applies any correction
+    var posBeforeBreakCheck = bTear.x
+    tearLink:satisfy()  -- should be a complete no-op now
+    sb_check("a broken link's satisfy() is a no-op afterward",
+        bTear.x == posBeforeBreakCheck)
+
+    -- Test 10: Rope.create produces the correct point and link counts
+    var rope = Rope.create(0.0, 0.0, 100.0, 0.0, 10, true, false)
+    sb_check("Rope.create produces segmentCount+1 points", rope:pointCount() == 11)
+    sb_check("Rope.create produces segmentCount links", rope:linkCount() == 10)
+
+    -- Test 11: Rope with pinStart=true keeps its first point fixed under simulation
+    var startPoint = rope:getPoint(1)
+    var startXBefore = startPoint.x
+    var startYBefore = startPoint.y
+    var step = 1
+    WHILE step <= 20 DO
+        rope:simulate(0.016, 0.0, 50.0)
+        step += 1
+    END
+    sb_check("a rope's pinned start point does not move during simulation",
+        startPoint.x == startXBefore and startPoint.y == startYBefore)
+
+    -- Test 12: the rest of an unpinned-end rope droops downward (positive-y gravity) under gravity
+    var endPoint = rope:getPoint(11)
+    sb_check("a rope's free end sags downward under gravity over time",
+        endPoint.y > 0.0)
+
+    -- Test 13: after enough constraint iterations, link lengths stay close to rest length
+    var lengthsOk = true
+    var li = 1
+    var lropeLinks = rope.links:len()
+    WHILE li <= lropeLinks DO
+        var link = rope.links:get(li)
+        if not sb_approx(link:currentLength(), link.restLength, 1.0) then
+            lengthsOk = false
+        end
+        li += 1
+    END
+    sb_check("simulated rope links stay close to their rest length (constraints converge)",
+        lengthsOk)
+
+    -- Test 14: a rope pinned at BOTH ends sags in the middle but keeps both ends fixed
+    var bridge = Rope.create(0.0, 0.0, 100.0, 0.0, 10, true, true)
+    var bridgeStart = bridge:getPoint(1)
+    var bridgeEnd = bridge:getPoint(11)
+    var bStep = 1
+    WHILE bStep <= 20 DO
+        bridge:simulate(0.016, 0.0, 50.0)
+        bStep += 1
+    END
+    sb_check("a rope pinned at both ends keeps its start point fixed",
+        bridgeStart.x == 0.0 and bridgeStart.y == 0.0)
+    sb_check("a rope pinned at both ends keeps its end point fixed",
+        sb_approx(bridgeEnd.x, 100.0) and sb_approx(bridgeEnd.y, 0.0))
+
+    -- Test 15: Cloth.create produces the correct point count
+    var cloth = Cloth.create(0.0, 0.0, 4, 3, 10.0, true, false)
+    sb_check("Cloth.create produces cols*rows points", cloth:pointCount() == 12)
+
+    -- Test 16: Cloth.create's structural link count (no diagonals) matches a grid's edge count
+    -- 4x3 grid: horizontal links = (4-1)*3 = 9, vertical links = 4*(3-1) = 8, total 17
+    sb_check("Cloth.create (no diagonals) produces the correct structural link count",
+        cloth:linkCount() == 17)
+
+    -- Test 17: Cloth.create with diagonals adds the expected extra shear links
+    -- extra diagonal links = (cols-1)*(rows-1)*2 = 3*2*2 = 12 -> total 17+12 = 29
+    var clothDiag = Cloth.create(0.0, 0.0, 4, 3, 10.0, true, true)
+    sb_check("Cloth.create with diagonals adds the expected shear link count",
+        clothDiag:linkCount() == 29)
+
+    -- Test 18: Cloth pinTopRow keeps the entire top row fixed under simulation
+    var cStep = 1
+    WHILE cStep <= 15 DO
+        cloth:simulate(0.016, 0.0, 30.0)
+        cStep += 1
+    END
+    var topRowFixed = true
+    var tc = 1
+    WHILE tc <= 4 DO
+        var p = cloth:getPoint(tc)  -- points 1..4 are row 0 (the top row)
+        if abs(p.y - 0.0) > 0.001 then topRowFixed = false end
+        tc += 1
+    END
+    sb_check("Cloth's pinned top row stays fixed during simulation", topRowFixed)
+
+    -- Test 19: Cloth's bottom row sags below the top row under gravity
+    var bottomLeftPoint = cloth:getPoint(9)  -- row 2 (0-based), col 0 -> index 2*4+0+1=9
+    sb_check("Cloth's unpinned bottom row sags below the pinned top row",
+        bottomLeftPoint.y > 0.0)
+
+    -- Test 20: getPositions returns one entry per point, matching pointCount
+    var positions = rope:getPositions()
+    sb_check("getPositions returns exactly one entry per point",
+        positions:len() == rope:pointCount())
+
+    -- Test 21: setPointPosition with resetVelocity moves the point without inducing extra motion next step
+    var dragBody = VerletBody()
+    dragBody:addPoint(0.0, 0.0, false)
+    dragBody:setPointPosition(1, 50.0, 50.0, true)
+    var draggedPoint = dragBody:getPoint(1)
+    dragBody:simulate(0.016, 0.0, 0.0)  -- zero gravity, so it should stay exactly at the drag target
+    sb_check("dragging a point with resetVelocity=true leaves it stationary on the next step",
+        sb_approx(draggedPoint.x, 50.0) and sb_approx(draggedPoint.y, 50.0))
+
+    -- Test 22: brokenLinkCount reflects how many links have torn
+    sb_check("brokenLinkCount is 0 for a rope with no torn links", rope:brokenLinkCount() == 0)
+    var tearBody = VerletBody()
+    tearBody:addPoint(0.0, 0.0, false)
+    tearBody:addPoint(10.0, 0.0, false)
+    tearBody:addLink(1, 2, 10.0, 1.0, true, 1.2)
+    tearBody:setPointPosition(2, 50.0, 0.0, true)  -- way past the tear threshold
+    tearBody.links:get(1):satisfy()
+    sb_check("brokenLinkCount reflects a link that has torn",
+        tearBody:brokenLinkCount() == 1)
+
+    PRINT "=== All physics/softbody.lpp tests passed ==="
+end
+
+if __MAIN__ then sb_run_tests() end

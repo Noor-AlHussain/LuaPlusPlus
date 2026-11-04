@@ -1,0 +1,4 @@
+-- expect: LPP1001 line=2
+for i = 1 do
+  PRINT(i)
+end

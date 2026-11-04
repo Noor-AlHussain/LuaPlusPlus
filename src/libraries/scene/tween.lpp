@@ -1,0 +1,962 @@
+-- scene/tween.lpp
+-- Lua++ Tween / Animation Engine
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 13
+--
+-- Full tweening system for game animations:
+--   Tween       -- interpolates a value over time
+--   TweenChain  -- sequence of tweens
+--   TweenGroup  -- parallel tweens
+--   TweenManager-- global tween registry and update
+--
+-- Easing functions (30+):
+--   Linear, Quad, Cubic, Quart, Quint
+--   Sine, Expo, Circ, Elastic, Back, Bounce
+--   Each with In, Out, InOut variants
+
+-- ============================================================
+-- EASING LIBRARY
+-- 30+ easing functions following Robert Penner conventions
+-- ============================================================
+
+Class Easing
+  -- Linear
+  func linear(t)         return t end
+
+  -- Quadratic
+  func quadIn(t)         return t * t end
+  func quadOut(t)        return t * (2 - t) end
+  func quadInOut(t)
+    if t < 0.5 then return 2 * t * t
+    else return -1 + (4 - 2*t) * t end
+  end
+
+  -- Cubic
+  func cubicIn(t)        return t * t * t end
+  func cubicOut(t)
+    var s = t - 1
+    return s * s * s + 1
+  end
+  func cubicInOut(t)
+    if t < 0.5 then return 4 * t * t * t
+    else
+      var s = 2*t - 2
+      return (s * s * s + 2) / 2
+    end
+  end
+
+  -- Quartic
+  func quartIn(t)        return t * t * t * t end
+  func quartOut(t)
+    var s = t - 1
+    return 1 - s * s * s * s
+  end
+  func quartInOut(t)
+    if t < 0.5 then return 8 * t * t * t * t
+    else
+      var s = t - 1
+      return 1 - 8 * s * s * s * s
+    end
+  end
+
+  -- Quintic
+  func quintIn(t)        return t * t * t * t * t end
+  func quintOut(t)
+    var s = t - 1
+    return 1 + s * s * s * s * s
+  end
+  func quintInOut(t)
+    if t < 0.5 then return 16 * t * t * t * t * t
+    else
+      var s = t - 1
+      return 1 + 16 * s * s * s * s * s
+    end
+  end
+
+  -- Sine
+  func sineIn(t)         return 1 - cos(t * PI / 2) end
+  func sineOut(t)        return sin(t * PI / 2) end
+  func sineInOut(t)      return -(cos(PI * t) - 1) / 2 end
+
+  -- Exponential
+  func expoIn(t)
+    if t == 0 then return 0 end
+    return pow(2, 10 * t - 10)
+  end
+  func expoOut(t)
+    if t == 1 then return 1 end
+    return 1 - pow(2, -10 * t)
+  end
+  func expoInOut(t)
+    if t == 0 then return 0 end
+    if t == 1 then return 1 end
+    if t < 0.5 then return pow(2, 20*t - 10) / 2
+    else return (2 - pow(2, -20*t + 10)) / 2 end
+  end
+
+  -- Circular
+  func circIn(t)         return 1 - sqrt(1 - t * t) end
+  func circOut(t)
+    var s = t - 1
+    return sqrt(1 - s * s)
+  end
+  func circInOut(t)
+    if t < 0.5 then return (1 - sqrt(1 - pow(2*t, 2))) / 2
+    else return (sqrt(1 - pow(-2*t + 2, 2)) + 1) / 2 end
+  end
+
+  -- Elastic
+  func elasticIn(t)
+    if t == 0 then return 0 end
+    if t == 1 then return 1 end
+    return -pow(2, 10*t - 10) * sin((t*10 - 10.75) * TAU / 3)
+  end
+  func elasticOut(t)
+    if t == 0 then return 0 end
+    if t == 1 then return 1 end
+    return pow(2, -10*t) * sin((t*10 - 0.75) * TAU / 3) + 1
+  end
+  func elasticInOut(t)
+    if t == 0 then return 0 end
+    if t == 1 then return 1 end
+    if t < 0.5 then
+      return -(pow(2, 20*t - 10) * sin((20*t - 11.125) * TAU / 4.5)) / 2
+    else
+      return (pow(2, -20*t + 10) * sin((20*t - 11.125) * TAU / 4.5)) / 2 + 1
+    end
+  end
+
+  -- Back (overshoot)
+  func backIn(t)
+    var c1 = 1.70158
+    var c3 = c1 + 1
+    return c3 * t * t * t - c1 * t * t
+  end
+  func backOut(t)
+    var c1 = 1.70158
+    var c3 = c1 + 1
+    var s = t - 1
+    return 1 + c3 * s * s * s + c1 * s * s
+  end
+  func backInOut(t)
+    var c1 = 1.70158
+    var c2 = c1 * 1.525
+    if t < 0.5 then
+      return (pow(2*t, 2) * ((c2 + 1) * 2*t - c2)) / 2
+    else
+      var s = 2*t - 2
+      return (pow(s, 2) * ((c2 + 1) * s + c2) + 2) / 2
+    end
+  end
+
+  -- Bounce
+  func bounceOut(t)
+    var n1 = 7.5625
+    var d1 = 2.75
+    if t < 1/d1 then
+      return n1 * t * t
+    elseif t < 2/d1 then
+      t = t - 1.5/d1
+      return n1 * t * t + 0.75
+    elseif t < 2.5/d1 then
+      t = t - 2.25/d1
+      return n1 * t * t + 0.9375
+    else
+      t = t - 2.625/d1
+      return n1 * t * t + 0.984375
+    end
+  end
+  func bounceIn(t)  return 1 - self:bounceOut(1 - t) end
+  func bounceInOut(t)
+    if t < 0.5 then return (1 - self:bounceOut(1 - 2*t)) / 2
+    else return (1 + self:bounceOut(2*t - 1)) / 2 end
+  end
+
+  -- Step functions
+  func step(t, steps)
+    var n = steps ?? 4
+    return floor(t * n) / n
+  end
+
+  func smoothstep(t)
+    return t * t * (3 - 2*t)
+  end
+
+  func smootherstep(t)
+    return t * t * t * (t * (t * 6 - 15) + 10)
+  end
+
+  -- Get easing function by name string
+  func get(name)
+    var lname = strlower(name)
+    if lname == "linear"       then return func(t) return t end end
+    if lname == "quadin"       then return func(t) return t*t end end
+    if lname == "quadout"      then return func(t) return t*(2-t) end end
+    if lname == "cubicin"      then return func(t) return t*t*t end end
+    if lname == "cubicout"     then return func(t) var s=t-1 return s*s*s+1 end end
+    if lname == "sinein"       then return func(t) return 1-cos(t*PI/2) end end
+    if lname == "sineout"      then return func(t) return sin(t*PI/2) end end
+    if lname == "expoin"       then return func(t) return t==0 and 0 or pow(2,10*t-10) end end
+    if lname == "bounceout"    then
+      return func(t)
+        var n1=7.5625 var d1=2.75
+        if t<1/d1 then return n1*t*t
+        elseif t<2/d1 then t=t-1.5/d1 return n1*t*t+0.75
+        elseif t<2.5/d1 then t=t-2.25/d1 return n1*t*t+0.9375
+        else t=t-2.625/d1 return n1*t*t+0.984375 end
+      end
+    end
+    -- default: linear
+    return func(t) return t end
+  end
+end
+
+-- ============================================================
+-- TWEEN
+-- Interpolates one or more numeric properties over time
+-- ============================================================
+
+Class Tween
+  var target     = nil    -- table to tween (or a callback)
+  var props      = nil    -- {key: {from, to}} or Array of such
+  var duration   = 1.0
+  var elapsed    = 0.0
+  var easing_fn  = nil
+  var easing_name = "linear"
+  var loop       = false  -- repeat when done
+  var loop_count = 0      -- current repeat count
+  var max_loops  = -1     -- -1 = infinite
+  var reverse    = false  -- yoyo: alternate direction
+  var direction  = 1      -- 1 = forward, -1 = backward
+  var delay      = 0.0
+  var delay_elapsed = 0.0
+  var paused     = false
+  var done       = false
+  var on_update  = nil
+  var on_complete = nil
+  var on_loop    = nil
+  var id         = 0
+  var time_scale = 1.0
+  var _started   = false
+
+  constructor(target, duration)
+    self.target   = target
+    self.duration = duration ?? 1.0
+    self.props    = {}
+    self.easing_fn = func(t) return t end
+  end
+
+  -- Set easing function by name or direct function
+  func ease(fn_or_name)
+    if typeof(fn_or_name) == "function" then
+      self.easing_fn = fn_or_name
+    else
+      self.easing_name = fn_or_name
+      var e = Easing.new()
+      self.easing_fn = e:get(fn_or_name)
+    end
+    return self
+  end
+
+  -- Add a property to tween
+  func to(key, to_val)
+    var from_val = self.target[key] or 0
+    self.props[key] = {from=from_val, to=to_val}
+    return self
+  end
+
+  func from_to(key, from_val, to_val)
+    self.props[key] = {from=from_val, to=to_val}
+    return self
+  end
+
+  func setDelay(d)
+    self.delay = d
+    return self
+  end
+
+  func setLoop(n)
+    self.loop     = n ~= 0
+    self.max_loops = n ?? -1
+    return self
+  end
+
+  func setYoyo(on)
+    self.reverse = on ~= false
+    if self.reverse then self.loop = true end
+    return self
+  end
+
+  func setTimeScale(s)
+    self.time_scale = s
+    return self
+  end
+
+  func onUpdate(fn)
+    self.on_update = fn
+    return self
+  end
+
+  func onComplete(fn)
+    self.on_complete = fn
+    return self
+  end
+
+  func onLoop(fn)
+    self.on_loop = fn
+    return self
+  end
+
+  -- Progress: 0..1
+  func progress()
+    if self.duration <= 0 then return 1 end
+    return clamp(self.elapsed / self.duration, 0, 1)
+  end
+
+  func update(dt)
+    if self.done or self.paused then return false end
+
+    var scaled_dt = dt * self.time_scale
+
+    -- Handle delay
+    if self.delay_elapsed < self.delay then
+      self.delay_elapsed += scaled_dt
+      if self.delay_elapsed < self.delay then return false end
+      scaled_dt = self.delay_elapsed - self.delay
+    end
+
+    if not self._started then
+      self._started = true
+      -- capture initial values
+      var k = next(self.props)
+      while k ~= nil do
+        if self.props[k].from == nil then
+          self.props[k].from = self.target[k] or 0
+        end
+        k = next(self.props, k)
+      end
+    end
+
+    self.elapsed += scaled_dt * self.direction
+
+    var p = self:progress()
+    var ep = self.easing_fn(p)
+
+    -- Apply interpolation
+    var k = next(self.props)
+    while k ~= nil do
+      var prop = self.props[k]
+      self.target[k] = prop.from + (prop.to - prop.from) * ep
+      k = next(self.props, k)
+    end
+
+    if self.on_update then self.on_update(p, ep, self) end
+
+    -- Check completion
+    if (self.direction == 1 and self.elapsed >= self.duration) or
+       (self.direction == -1 and self.elapsed <= 0) then
+
+      -- Snap to end values
+      var end_p = self.direction == 1 and 1 or 0
+      var end_ep = self.easing_fn(end_p)
+      k = next(self.props)
+      while k ~= nil do
+        var prop = self.props[k]
+        self.target[k] = prop.from + (prop.to - prop.from) * end_ep
+        k = next(self.props, k)
+      end
+
+      self.loop_count += 1
+
+      if self.loop and (self.max_loops < 0 or self.loop_count < self.max_loops) then
+        -- Loop
+        if self.reverse then
+          self.direction = -self.direction
+          if self.direction == 1 then self.elapsed = 0 end
+        else
+          self.elapsed = 0
+        end
+        if self.on_loop then self.on_loop(self.loop_count, self) end
+      else
+        self.done = true
+        if self.on_complete then self.on_complete(self) end
+      end
+    end
+
+    return not self.done
+  end
+
+  func pause()  self.paused = true  end
+  func resume() self.paused = false end
+  func skip()
+    self.elapsed = self.duration
+    self.done    = true
+  end
+
+  func reset()
+    self.elapsed       = 0.0
+    self.delay_elapsed = 0.0
+    self.done          = false
+    self.loop_count    = 0
+    self.direction     = 1
+    self._started      = false
+  end
+
+  func reverse_dir()
+    self.direction = -self.direction
+  end
+
+  func summary()
+    return f"Tween[{self.id}] {self.easing_name} {self.elapsed}/{self.duration}s done={self.done}"
+  end
+end
+
+-- ============================================================
+-- TWEEN CHAIN
+-- Runs tweens sequentially
+-- ============================================================
+
+Class TweenChain
+  var tweens      = nil
+  var current_idx = 1
+  var done        = false
+  var on_complete = nil
+  var paused      = false
+  var id          = 0
+
+  constructor()
+    self.tweens = Array()
+  end
+
+  func add(tween)
+    self.tweens:push(tween)
+    return self
+  end
+
+  func then_tween(tween)
+    return self:add(tween)
+  end
+
+  func wait(seconds)
+    var dummy = Tween.new({_dummy=0}, seconds)
+    dummy:to("_dummy", 0)
+    return self:add(dummy)
+  end
+
+  func call(fn)
+    var dummy = Tween.new({_dummy=0}, 0.001)
+    dummy:onComplete(func(t) fn() end)
+    return self:add(dummy)
+  end
+
+  func onComplete(fn)
+    self.on_complete = fn
+    return self
+  end
+
+  func pause()  self.paused = true  end
+  func resume() self.paused = false end
+
+  func update(dt)
+    if self.done or self.paused then return false end
+    if self.current_idx > self.tweens:len() then
+      self.done = true
+      if self.on_complete then self.on_complete(self) end
+      return false
+    end
+
+    var cur = self.tweens:get(self.current_idx)
+    var still_running = cur:update(dt)
+    if not still_running then
+      self.current_idx += 1
+      if self.current_idx > self.tweens:len() then
+        self.done = true
+        if self.on_complete then self.on_complete(self) end
+      end
+    end
+    return not self.done
+  end
+
+  func reset()
+    self.current_idx = 1
+    self.done        = false
+    self.tweens:forEach(func(t) t:reset() end)
+  end
+
+  func progress()
+    if self.tweens:len() == 0 then return 1.0 end
+    return (self.current_idx - 1) / self.tweens:len()
+  end
+
+  func summary()
+    return f"TweenChain[{self.id}] step {self.current_idx}/{self.tweens:len()} done={self.done}"
+  end
+end
+
+-- ============================================================
+-- TWEEN GROUP
+-- Runs tweens in parallel, waits for all to finish
+-- ============================================================
+
+Class TweenGroup
+  var tweens      = nil
+  var done        = false
+  var on_complete = nil
+  var paused      = false
+  var id          = 0
+
+  constructor()
+    self.tweens = Array()
+  end
+
+  func add(tween)
+    self.tweens:push(tween)
+    return self
+  end
+
+  func onComplete(fn)
+    self.on_complete = fn
+    return self
+  end
+
+  func pause()  self.paused = true  end
+  func resume() self.paused = false end
+
+  func update(dt)
+    if self.done or self.paused then return false end
+    var all_done = true
+    self.tweens:forEach(func(t)
+      if not t.done then
+        t:update(dt)
+        if not t.done then all_done = false end
+      end
+    end)
+    if all_done then
+      self.done = true
+      if self.on_complete then self.on_complete(self) end
+    end
+    return not self.done
+  end
+
+  func reset()
+    self.done = false
+    self.tweens:forEach(func(t) t:reset() end)
+  end
+
+  func progress()
+    if self.tweens:len() == 0 then return 1.0 end
+    var sum = 0.0
+    self.tweens:forEach(func(t) sum = sum + t:progress() end)
+    return sum / self.tweens:len()
+  end
+
+  func summary()
+    return f"TweenGroup[{self.id}] {self.tweens:len()} tweens done={self.done}"
+  end
+end
+
+-- ============================================================
+-- TWEEN MANAGER
+-- Global registry for all active tweens
+-- ============================================================
+
+Class TweenManager
+  var tweens      = nil   -- Array<Tween|TweenChain|TweenGroup>
+  var next_id     = 1
+  var paused      = false
+  var time_scale  = 1.0
+  var completed   = 0
+  var on_complete_cbs = nil
+
+  constructor()
+    self.tweens          = Array()
+    self.on_complete_cbs = Array()
+  end
+
+  func _nextId()
+    var id = self.next_id
+    self.next_id += 1
+    return id
+  end
+
+  -- ---- Tween creation ----
+
+  func tween(target, duration)
+    var t = Tween.new(target, duration)
+    t.id = self:_nextId()
+    self.tweens:push(t)
+    return t
+  end
+
+  func chain()
+    var c = TweenChain.new()
+    c.id = self:_nextId()
+    self.tweens:push(c)
+    return c
+  end
+
+  func group()
+    var g = TweenGroup.new()
+    g.id = self:_nextId()
+    self.tweens:push(g)
+    return g
+  end
+
+  -- Shortcut: tween a single property
+  func to(target, key, to_val, duration, easing)
+    var t = self:tween(target, duration ?? 1.0)
+    t:to(key, to_val)
+    if easing then t:ease(easing) end
+    return t
+  end
+
+  -- Shortcut: tween multiple properties at once
+  func props(target, prop_table, duration, easing)
+    var t = self:tween(target, duration ?? 1.0)
+    var k = next(prop_table)
+    while k ~= nil do
+      t:to(k, prop_table[k])
+      k = next(prop_table, k)
+    end
+    if easing then t:ease(easing) end
+    return t
+  end
+
+  -- Shortcut: flash/blink a property
+  func flash(target, key, to_val, speed)
+    var from_val = target[key] or 0
+    var spd = speed ?? 0.1
+    var t = self:tween(target, spd)
+    t:to(key, to_val)
+    t:setYoyo(true)
+    return t
+  end
+
+  -- Shortcut: shake (randomized back and forth)
+  func shake_prop(target, key, magnitude, duration)
+    var chain = self:chain()
+    var steps = floor(duration / 0.05)
+    var base = target[key] or 0
+    FOR i = 1, steps DO
+      var offset = (random() * 2 - 1) * magnitude
+      var t = Tween.new(target, 0.05)
+      t:to(key, base + offset)
+      chain:add(t)
+    END
+    var restore = Tween.new(target, 0.05)
+    restore:to(key, base)
+    chain:add(restore)
+    return chain
+  end
+
+  -- ---- Global controls ----
+
+  func pause()  self.paused = true  end
+  func resume() self.paused = false end
+
+  func setTimeScale(s)
+    self.time_scale = clamp(s, 0.0, 100.0)
+  end
+
+  func kill(id)
+    FOR i = 1, self.tweens:len() DO
+      if self.tweens:get(i).id == id then
+        self.tweens:remove(i)
+        return true
+      end
+    END
+    return false
+  end
+
+  func killAll()
+    self.tweens:clear()
+  end
+
+  func killTarget(target)
+    var keep = Array()
+    self.tweens:forEach(func(t)
+      if t.target ~= target then keep:push(t) end
+    end)
+    self.tweens = keep
+  end
+
+  -- ---- Update ----
+
+  func update(dt)
+    if self.paused then return end
+    var scaled_dt = dt * self.time_scale
+    var keep = Array()
+    self.tweens:forEach(func(t)
+      var still_running = t:update(scaled_dt)
+      if still_running then
+        keep:push(t)
+      else
+        self.completed += 1
+        self.on_complete_cbs:forEach(func(cb) cb(t) end)
+      end
+    end)
+    self.tweens = keep
+  end
+
+  func onComplete(fn)
+    self.on_complete_cbs:push(fn)
+    return self
+  end
+
+  func activeCount()  return self.tweens:len() end
+  func totalCompleted() return self.completed end
+
+  func status()
+    PRINT "=== TweenManager Status ==="
+    PRINT f"  Active tweens : {self:activeCount()}"
+    PRINT f"  Completed     : {self:totalCompleted()}"
+    PRINT f"  Time scale    : {self.time_scale}"
+    PRINT f"  Paused        : {self.paused}"
+    PRINT "==========================="
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST
+-- ============================================================
+
+func tween_test()
+  PRINT "=== Tween Engine Island Test (Part 13) ==="
+
+  -- Test 1: Basic Easing
+  var e = Easing.new()
+  assert(e:linear(0.5) == 0.5, "Linear should be identity")
+  assert(e:quadIn(0.5)  < 0.5, "quadIn(0.5) should < 0.5")
+  assert(e:quadOut(0.5) > 0.5, "quadOut(0.5) should > 0.5")
+  assert(e:sineInOut(0.0) == 0.0, "sineInOut(0) = 0")
+  assert(e:sineInOut(1.0) == 1.0, "sineInOut(1) = 1")
+  PRINT "PASS: Easing functions basic"
+
+  -- Test 2: Easing bounds [0..1] -> [0..1] (approximately)
+  var funcs = Array(
+    func(t) return e:quadIn(t) end,
+    func(t) return e:cubicOut(t) end,
+    func(t) return e:sineInOut(t) end,
+    func(t) return e:bounceOut(t) end
+  )
+  funcs:forEach(func(fn)
+    assert(abs(fn(0.0)) < 0.001, "fn(0) should be ~0")
+    assert(abs(fn(1.0) - 1.0) < 0.001, "fn(1) should be ~1")
+  end)
+  PRINT "PASS: Easing functions boundary values"
+
+  -- Test 3: Easing by name
+  var fn = e:get("quadIn")
+  assert(fn(0.5) < 0.5, "quadIn by name should work")
+  fn = e:get("bounceout")
+  assert(fn(1.0) > 0.9, "bounceOut(1.0) should be ~1")
+  PRINT "PASS: Easing by name"
+
+  -- Test 4: Smoothstep
+  assert(e:smoothstep(0.0) == 0.0, "smoothstep(0)=0")
+  assert(e:smoothstep(1.0) == 1.0, "smoothstep(1)=1")
+  assert(e:smoothstep(0.5) == 0.5, "smoothstep(0.5)=0.5")
+  PRINT "PASS: Smoothstep"
+
+  -- Test 5: Basic Tween
+  var obj = {x=0.0, y=0.0}
+  var tw = Tween.new(obj, 1.0)
+  tw:to("x", 100.0)
+  tw:to("y", 50.0)
+  tw:ease("quadOut")
+
+  tw:update(0.5)
+  assert(obj.x > 0 and obj.x < 100, f"Expected 0 < x < 100, got {obj.x}")
+  assert(obj.y > 0 and obj.y < 50,  f"Expected 0 < y < 50, got {obj.y}")
+  PRINT f"PASS: Tween update, x={obj.x} y={obj.y}"
+
+  -- Test 6: Tween completion
+  tw:update(0.6)  -- total 1.1s > 1.0s
+  assert(tw.done, "Expected tween done")
+  assert(obj.x == 100.0, f"Expected x=100 got {obj.x}")
+  assert(obj.y == 50.0,  f"Expected y=50 got {obj.y}")
+  PRINT "PASS: Tween completion and snap"
+
+  -- Test 7: onComplete callback
+  var completed = false
+  var obj2 = {alpha=1.0}
+  var tw2 = Tween.new(obj2, 0.5)
+  tw2:to("alpha", 0.0)
+  tw2:onComplete(func(t) completed = true end)
+  tw2:update(0.6)
+  assert(completed, "Expected onComplete to fire")
+  PRINT "PASS: onComplete callback"
+
+  -- Test 8: Tween delay
+  var obj3 = {v=0.0}
+  var tw3 = Tween.new(obj3, 0.5)
+  tw3:to("v", 10.0)
+  tw3:setDelay(0.3)
+  tw3:update(0.2)  -- in delay
+  assert(obj3.v == 0.0, f"Expected v=0 during delay, got {obj3.v}")
+  tw3:update(0.2)  -- delay done, start
+  tw3:update(0.6)  -- complete
+  assert(obj3.v == 10.0, f"Expected v=10, got {obj3.v}")
+  PRINT "PASS: Tween delay"
+
+  -- Test 9: Loop
+  var obj4 = {t=0.0}
+  var tw4 = Tween.new(obj4, 0.2)
+  tw4:to("t", 1.0)
+  tw4:setLoop(3)
+  tw4:update(0.25)  -- first loop done
+  assert(tw4.loop_count == 1, f"Expected loop_count=1, got {tw4.loop_count}")
+  tw4:update(0.25)
+  tw4:update(0.25)
+  assert(tw4.done, f"Expected done after 3 loops")
+  PRINT f"PASS: Tween loop (3x), loops={tw4.loop_count}"
+
+  -- Test 10: Yoyo
+  var obj5 = {v=0.0}
+  var tw5 = Tween.new(obj5, 0.2)
+  tw5:to("v", 10.0)
+  tw5:setYoyo(true)
+  tw5:setLoop(2)   -- 2 full yoyo cycles = 4 half-cycles
+  tw5:update(0.1)  -- mid first forward
+  assert(obj5.v > 0 and obj5.v < 10, "mid forward: 0 < v < 10")
+  tw5:update(0.15)  -- should now be going backward
+  PRINT f"PASS: Tween yoyo, v={obj5.v}"
+
+  -- Test 11: Progress
+  var obj6 = {x=0.0}
+  var tw6 = Tween.new(obj6, 2.0)
+  tw6:to("x", 100.0)
+  tw6:update(1.0)
+  assert(abs(tw6:progress() - 0.5) < 0.01, f"Expected progress=0.5, got {tw6:progress()}")
+  PRINT f"PASS: Tween progress={tw6:progress()}"
+
+  -- Test 12: TweenChain
+  var seq_log = Array()
+  var obj7 = {x=0.0, y=0.0, z=0.0}
+  var chain = TweenChain.new()
+
+  var t1 = Tween.new(obj7, 0.3)
+  t1:to("x", 10.0)
+  t1:onComplete(func(t) seq_log:push("t1") end)
+
+  var t2 = Tween.new(obj7, 0.3)
+  t2:to("y", 20.0)
+  t2:onComplete(func(t) seq_log:push("t2") end)
+
+  var t3 = Tween.new(obj7, 0.3)
+  t3:to("z", 30.0)
+  t3:onComplete(func(t) seq_log:push("t3") end)
+
+  chain:add(t1):add(t2):add(t3)
+
+  chain:update(0.35)  -- t1 done
+  assert(seq_log:len() == 1, f"Expected 1 done, got {seq_log:len()}")
+  assert(seq_log:get(1) == "t1", "Expected t1 first")
+
+  chain:update(0.35)  -- t2 done
+  assert(seq_log:len() == 2, f"Expected 2 done, got {seq_log:len()}")
+
+  chain:update(0.35)  -- t3 done
+  assert(seq_log:len() == 3, "Expected 3 done")
+  assert(chain.done, "Expected chain done")
+  assert(obj7.x == 10.0 and obj7.y == 20.0 and obj7.z == 30.0,
+    f"Expected all values set: {obj7.x} {obj7.y} {obj7.z}")
+  PRINT "PASS: TweenChain sequential"
+
+  -- Test 13: TweenGroup
+  var obj8 = {a=0.0, b=0.0, c=0.0}
+  var grp = TweenGroup.new()
+
+  var ga = Tween.new(obj8, 0.2); ga:to("a", 1.0)
+  var gb = Tween.new(obj8, 0.5); gb:to("b", 2.0)
+  var gc = Tween.new(obj8, 0.3); gc:to("c", 3.0)
+  grp:add(ga):add(gb):add(gc)
+
+  grp:update(0.55)  -- all done (longest is 0.5s)
+  assert(grp.done, "Expected group done")
+  assert(obj8.a == 1.0, f"Expected a=1, got {obj8.a}")
+  assert(obj8.b == 2.0, f"Expected b=2, got {obj8.b}")
+  assert(obj8.c == 3.0, f"Expected c=3, got {obj8.c}")
+  PRINT "PASS: TweenGroup parallel"
+
+  -- Test 14: TweenManager
+  var mgr = TweenManager.new()
+  var target1 = {x=0.0}
+  var target2 = {y=0.0}
+
+  mgr:to(target1, "x", 100.0, 0.5)
+  mgr:to(target2, "y",  50.0, 0.3)
+
+  assert(mgr:activeCount() == 2, f"Expected 2 active, got {mgr:activeCount()}")
+
+  mgr:update(0.35)
+  assert(mgr:activeCount() == 1, f"Expected 1 active after y done, got {mgr:activeCount()}")
+
+  mgr:update(0.2)
+  assert(mgr:activeCount() == 0, "Expected 0 active")
+  assert(mgr:totalCompleted() == 2, f"Expected 2 completed, got {mgr:totalCompleted()}")
+  PRINT "PASS: TweenManager update and completion"
+
+  -- Test 15: TweenManager chain
+  var t_obj = {scale=0.0, alpha=0.0}
+  var ch = mgr:chain()
+  ch:add(mgr:tween(t_obj, 0.2):to("scale", 1.0))
+  ch:add(mgr:tween(t_obj, 0.2):to("alpha", 1.0))
+
+  -- manually update chain
+  ch:update(0.25)
+  assert(t_obj.scale == 1.0, f"Expected scale=1, got {t_obj.scale}")
+  ch:update(0.25)
+  assert(t_obj.alpha == 1.0, f"Expected alpha=1, got {t_obj.alpha}")
+  PRINT "PASS: TweenManager chain"
+
+  -- Test 16: props shortcut
+  var p_obj = {r=0.0, g=0.0, b=0.0}
+  mgr:props(p_obj, {r=1.0, g=0.5, b=0.25}, 0.1, "linear")
+  mgr:update(0.15)
+  assert(p_obj.r == 1.0, f"Expected r=1, got {p_obj.r}")
+  assert(p_obj.g == 0.5, f"Expected g=0.5, got {p_obj.g}")
+  PRINT "PASS: TweenManager.props shortcut"
+
+  -- Test 17: kill by id
+  var k_obj = {v=0.0}
+  var tw_k = mgr:to(k_obj, "v", 100.0, 5.0)
+  var kill_id = tw_k.id
+  assert(mgr:activeCount() >= 1, "Expected active tween")
+  mgr:kill(kill_id)
+  var found = false
+  FOR i = 1, mgr.tweens:len() DO
+    if mgr.tweens:get(i).id == kill_id then found = true end
+  END
+  assert(not found, "Expected tween killed")
+  PRINT "PASS: TweenManager kill by id"
+
+  -- Test 18: time scale
+  var ts_obj = {x=0.0}
+  mgr:setTimeScale(2.0)  -- double speed
+  mgr:to(ts_obj, "x", 100.0, 1.0)
+  mgr:update(0.5)  -- at 2x speed = 1.0 effective time
+  assert(ts_obj.x >= 90.0, f"Expected x~100 at 2x speed, got {ts_obj.x}")
+  mgr:setTimeScale(1.0)
+  PRINT f"PASS: Time scale 2x, x={ts_obj.x}"
+
+  -- Test 19: onComplete callback from manager
+  var mgr_done = Array()
+  mgr:onComplete(func(t) mgr_done:push(t.id) end)
+  var od_obj = {v=0.0}
+  mgr:to(od_obj, "v", 1.0, 0.1)
+  mgr:update(0.2)
+  assert(mgr_done:len() >= 1, "Expected onComplete callback fired")
+  PRINT "PASS: Manager onComplete callback"
+
+  -- Test 20: flash shortcut
+  var f_obj = {alpha=1.0}
+  var flash_t = mgr:flash(f_obj, "alpha", 0.0, 0.1)
+  assert(flash_t.reverse, "Expected yoyo=true for flash")
+  PRINT "PASS: Flash/blink shortcut"
+
+  mgr:status()
+  PRINT "=== All Tween Engine tests passed ==="
+end
+
+if __MAIN__ then tween_test() end

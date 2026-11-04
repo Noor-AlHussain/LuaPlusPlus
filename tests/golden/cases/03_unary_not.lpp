@@ -1,0 +1,3 @@
+PRINT not true
+PRINT not false
+PRINT not (5 > 3)

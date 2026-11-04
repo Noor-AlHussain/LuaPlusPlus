@@ -1,0 +1,10 @@
+func grade(n)
+    return n >= 90 ? "A" : n >= 80 ? "B" : n >= 70 ? "C" : "F"
+end
+PRINT grade(95)
+PRINT grade(85)
+PRINT grade(75)
+PRINT grade(10)
+var hot = true
+var cold = false
+PRINT hot ? cold ? "hh" : "hc" : "c"

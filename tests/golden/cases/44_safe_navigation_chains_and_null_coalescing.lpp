@@ -1,0 +1,15 @@
+-- A ?. chain three deep, ?? over a ?. chain, and MATCH over a ?. chain used a temp name that
+-- the enclosing function had not declared (one shared buffer, B-043): the first two lines of
+-- output were nil and the fallback instead of the value.
+var a = { b = { c = { d = "deep" } } }
+var nothing = nil
+PRINT a?.b?.c?.d
+PRINT a?.b?.c?.d ?? "fallback"
+PRINT nothing?.b?.c?.d ?? "fallback"
+PRINT a?.b?.x?.d ?? "fallback"
+MATCH a?.b?.c?.d
+    CASE "deep"
+        PRINT nothing ?? a?.b?.c?.d
+    DEFAULT
+        PRINT "default"
+END

@@ -1,0 +1,1157 @@
+-- scene/scene.lpp
+-- Lua++ Scene Graph System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 13
+--
+-- Hierarchical scene graph for game worlds:
+--   SceneNode  -- base node (position, rotation, scale, children)
+--   Scene      -- root container with update/render loops
+--   Camera     -- view frustum and projection
+--   Layer      -- sorted draw groups
+--   Transition -- scene transitions (fade, slide, etc.)
+--
+-- Integrates with ECS World for hybrid data+hierarchy workflows.
+
+-- ============================================================
+-- EVENT BUS (local to scene.lpp)
+-- ============================================================
+
+Class EventBus
+  var listeners  = nil
+  var queue      = nil
+  var processing = false
+
+  constructor()
+    self.listeners  = {}
+    self.queue      = Array()
+    self.processing = false
+  end
+
+  func on(event, fn)
+    if not self.listeners[event] then
+      self.listeners[event] = Array()
+    end
+    self.listeners[event]:push(fn)
+  end
+
+  func once(event, fn)
+    if not self.listeners["__once_" .. event] then
+      self.listeners["__once_" .. event] = Array()
+    end
+    self.listeners["__once_" .. event]:push(fn)
+  end
+
+  func off(event)
+    self.listeners[event] = nil
+    self.listeners["__once_" .. event] = nil
+  end
+
+  func emit(event, data)
+    if self.processing then
+      self.queue:push({event=event, data=data})
+      return
+    end
+    self.processing = true
+    self:_dispatch(event, data)
+    while self.queue:len() > 0 do
+      var ev = self.queue:get(1)
+      self.queue:remove(1)
+      self:_dispatch(ev.event, ev.data)
+    end
+    self.processing = false
+  end
+
+  func _dispatch(event, data)
+    var ls = self.listeners[event]
+    if ls then ls:forEach(func(fn) fn(data) end) end
+    var key = "__once_" .. event
+    var once_ls = self.listeners[key]
+    if once_ls then
+      self.listeners[key] = nil
+      once_ls:forEach(func(fn) fn(data) end)
+    end
+  end
+
+  func clear()
+    self.listeners = {}
+    self.queue:clear()
+  end
+end
+
+-- ============================================================
+-- TRANSFORM
+-- Local and world-space transform data
+-- ============================================================
+
+Class Transform
+  var x       = 0.0
+  var y       = 0.0
+  var sx      = 1.0  -- scale x
+  var sy      = 1.0  -- scale y
+  var rot     = 0.0  -- rotation in radians
+  var world_x = 0.0
+  var world_y = 0.0
+  var world_sx = 1.0
+  var world_sy = 1.0
+  var world_rot = 0.0
+  var dirty   = true
+
+  constructor(x, y)
+    self.x = x ?? 0.0
+    self.y = y ?? 0.0
+  end
+
+  func setPos(x, y)
+    self.x = x
+    self.y = y
+    self.dirty = true
+  end
+
+  func setScale(sx, sy)
+    self.sx = sx
+    self.sy = sy ?? sx
+    self.dirty = true
+  end
+
+  func setRot(r)
+    self.rot = r
+    self.dirty = true
+  end
+
+  func translate(dx, dy)
+    self.x += dx
+    self.y += dy
+    self.dirty = true
+  end
+
+  func rotate(dr)
+    self.rot += dr
+    self.dirty = true
+  end
+
+  func scale(f)
+    self.sx = self.sx * f
+    self.sy = self.sy * f
+    self.dirty = true
+  end
+
+  func updateWorld(parent)
+    if parent then
+      var c = cos(self.rot + parent.world_rot)
+      var s = sin(self.rot + parent.world_rot)
+      self.world_x   = parent.world_x + self.x * parent.world_sx
+      self.world_y   = parent.world_y + self.y * parent.world_sy
+      self.world_sx  = self.sx * parent.world_sx
+      self.world_sy  = self.sy * parent.world_sy
+      self.world_rot = self.rot + parent.world_rot
+    else
+      self.world_x   = self.x
+      self.world_y   = self.y
+      self.world_sx  = self.sx
+      self.world_sy  = self.sy
+      self.world_rot = self.rot
+    end
+    self.dirty = false
+  end
+
+  func distanceTo(other)
+    var dx = self.world_x - other.world_x
+    var dy = self.world_y - other.world_y
+    return sqrt(dx*dx + dy*dy)
+  end
+
+  func lerp(target, t)
+    self.x   = self.x   + (target.x   - self.x)   * t
+    self.y   = self.y   + (target.y   - self.y)   * t
+    self.rot = self.rot + (target.rot - self.rot) * t
+    self.dirty = true
+  end
+
+  func clone()
+    var t = Transform.new(self.x, self.y)
+    t.sx  = self.sx
+    t.sy  = self.sy
+    t.rot = self.rot
+    return t
+  end
+
+  func summary()
+    return f"T({self.x},{self.y}) s({self.sx},{self.sy}) r({self.rot})"
+  end
+end
+
+-- ============================================================
+-- SCENE NODE
+-- Base class for all scene objects
+-- ============================================================
+
+Class SceneNode
+  var id        = 0
+  var name      = ""
+  var tag       = ""
+  var layer     = 0
+  var visible   = true
+  var active    = true
+  var transform = nil
+  var parent    = nil   -- parent SceneNode
+  var children  = nil   -- Array<SceneNode>
+  var components = nil  -- name -> data (lightweight components)
+  var z_order   = 0     -- draw order within layer
+  var alpha     = 1.0   -- opacity 0-1
+  var on_update  = nil  -- optional update callback
+  var on_render  = nil  -- optional render callback
+  var user_data  = nil  -- arbitrary data
+  var _scene     = nil  -- owning scene (set by Scene)
+
+  constructor(name)
+    self.name       = name ?? "Node"
+    self.transform  = Transform.new(0, 0)
+    self.children   = Array()
+    self.components = {}
+  end
+
+  -- ---- Transform shortcuts ----
+
+  func setPos(x, y)
+    self.transform:setPos(x, y)
+    self:_markDirty()
+  end
+
+  func setScale(sx, sy)
+    self.transform:setScale(sx, sy)
+    self:_markDirty()
+  end
+
+  func setRot(r)
+    self.transform:setRot(r)
+    self:_markDirty()
+  end
+
+  func getX()   return self.transform.x   end
+  func getY()   return self.transform.y   end
+  func getRot() return self.transform.rot end
+
+  func translate(dx, dy)
+    self.transform:translate(dx, dy)
+    self:_markDirty()
+  end
+
+  func rotate(dr)
+    self.transform:rotate(dr)
+    self:_markDirty()
+  end
+
+  func getWorldX() return self.transform.world_x end
+  func getWorldY() return self.transform.world_y end
+
+  -- ---- Dirty propagation ----
+
+  func _markDirty()
+    self.transform.dirty = true
+    self.children:forEach(func(child)
+      child:_markDirty()
+    end)
+  end
+
+  func _updateTransforms(parent_tf)
+    self.transform:updateWorld(parent_tf)
+    self.children:forEach(func(child)
+      child:_updateTransforms(self.transform)
+    end)
+  end
+
+  -- ---- Components ----
+
+  func set(comp_name, data)
+    self.components[comp_name] = data
+    return self
+  end
+
+  func get(comp_name)
+    return self.components[comp_name]
+  end
+
+  func has(comp_name)
+    return self.components[comp_name] ~= nil
+  end
+
+  func unset(comp_name)
+    self.components[comp_name] = nil
+  end
+
+  -- ---- Hierarchy ----
+
+  func addChild(child)
+    child.parent = self
+    child._scene = self._scene
+    self.children:push(child)
+    return child
+  end
+
+  func removeChild(child)
+    FOR i = 1, self.children:len() DO
+      if self.children:get(i) == child then
+        self.children:remove(i)
+        child.parent = nil
+        return true
+      end
+    END
+    return false
+  end
+
+  func removeAllChildren()
+    self.children:forEach(func(c) c.parent = nil end)
+    self.children:clear()
+  end
+
+  func childCount()
+    return self.children:len()
+  end
+
+  func getChild(idx)
+    return self.children:get(idx)
+  end
+
+  func findChild(name)
+    FOR i = 1, self.children:len() DO
+      if self.children:get(i).name == name then
+        return self.children:get(i)
+      end
+    END
+    return nil
+  end
+
+  func findChildDeep(name)
+    var result = self:findChild(name)
+    if result then return result end
+    FOR i = 1, self.children:len() DO
+      result = self.children:get(i):findChildDeep(name)
+      if result then return result end
+    END
+    return nil
+  end
+
+  func findByTag(tag)
+    var result = Array()
+    if self.tag == tag then result:push(self) end
+    self.children:forEach(func(c)
+      var sub = c:findByTag(tag)
+      sub:forEach(func(n) result:push(n) end)
+    end)
+    return result
+  end
+
+  func detach()
+    if self.parent then
+      self.parent:removeChild(self)
+    end
+  end
+
+  func reparent(new_parent)
+    self:detach()
+    new_parent:addChild(self)
+  end
+
+  -- ---- Visibility ----
+
+  func show()  self.visible = true  end
+  func hide()  self.visible = false end
+  func toggle() self.visible = not self.visible end
+
+  func activate()   self.active = true  end
+  func deactivate() self.active = false end
+
+  -- ---- Depth-first traversal ----
+
+  func traverse(fn)
+    fn(self)
+    self.children:forEach(func(c) c:traverse(fn) end)
+  end
+
+  func traverseActive(fn)
+    if not self.active then return end
+    fn(self)
+    self.children:forEach(func(c)
+      if c.active then c:traverseActive(fn) end
+    end)
+  end
+
+  -- ---- Update / Render ----
+
+  func update(dt)
+    if not self.active then return end
+    if self.on_update then self.on_update(self, dt) end
+    self.children:forEach(func(c) c:update(dt) end)
+  end
+
+  func render()
+    if not self.visible then return end
+    if self.on_render then self.on_render(self) end
+    -- render children sorted by z_order
+    var sorted = Array()
+    self.children:forEach(func(c) sorted:push(c) end)
+    sorted:sort(func(a, b) return a.z_order < b.z_order end)
+    sorted:forEach(func(c) c:render() end)
+  end
+
+  -- ---- Distance helpers ----
+
+  func distanceTo(other)
+    return self.transform:distanceTo(other.transform)
+  end
+
+  func inRadius(other, r)
+    return self:distanceTo(other) <= r
+  end
+
+  -- ---- Summary ----
+
+  func summary()
+    return f"Node['{self.name}'] pos=({self:getX()},{self:getY()}) children={self:childCount()} active={self.active}"
+  end
+end
+
+-- ============================================================
+-- CAMERA 2D
+-- View and projection for 2D scenes
+-- ============================================================
+
+Class Camera2D extends SceneNode
+  var viewport_w   = 800.0
+  var viewport_h   = 600.0
+  var zoom         = 1.0
+  var min_zoom     = 0.1
+  var max_zoom     = 10.0
+  var follow_target = nil   -- SceneNode to follow
+  var follow_speed = 5.0    -- lerp speed for smooth follow
+  var dead_zone_w  = 50.0   -- don't move if target in this box
+  var dead_zone_h  = 50.0
+  var bounds_min_x = -99999.0
+  var bounds_max_x =  99999.0
+  var bounds_min_y = -99999.0
+  var bounds_max_y =  99999.0
+  var shake_x      = 0.0
+  var shake_y      = 0.0
+  var shake_timer  = 0.0
+  var shake_mag    = 0.0
+
+  constructor(w, h)
+    self.viewport_w = w ?? 800.0
+    self.viewport_h = h ?? 600.0
+    self.transform  = Transform.new(0, 0)
+    self.children   = Array()
+    self.components = {}
+    self.name       = "Camera2D"
+  end
+
+  func follow(node, speed)
+    self.follow_target = node
+    self.follow_speed  = speed ?? 5.0
+  end
+
+  func stopFollow()
+    self.follow_target = nil
+  end
+
+  func setZoom(z)
+    self.zoom = clamp(z, self.min_zoom, self.max_zoom)
+  end
+
+  func zoomIn(factor)  self:setZoom(self.zoom * (factor ?? 1.1)) end
+  func zoomOut(factor) self:setZoom(self.zoom / (factor ?? 1.1)) end
+
+  func shake(magnitude, duration)
+    self.shake_mag   = magnitude
+    self.shake_timer = duration
+  end
+
+  func setBounds(min_x, max_x, min_y, max_y)
+    self.bounds_min_x = min_x
+    self.bounds_max_x = max_x
+    self.bounds_min_y = min_y
+    self.bounds_max_y = max_y
+  end
+
+  func update(dt)
+    -- Follow target with lerp
+    if self.follow_target and self.follow_target.active then
+      var tx = self.follow_target:getWorldX() - self.viewport_w / 2
+      var ty = self.follow_target:getWorldY() - self.viewport_h / 2
+      var speed = self.follow_speed * dt
+      self.transform.x = self.transform.x + (tx - self.transform.x) * clamp(speed, 0, 1)
+      self.transform.y = self.transform.y + (ty - self.transform.y) * clamp(speed, 0, 1)
+    end
+
+    -- Apply bounds
+    self.transform.x = clamp(self.transform.x, self.bounds_min_x, self.bounds_max_x - self.viewport_w)
+    self.transform.y = clamp(self.transform.y, self.bounds_min_y, self.bounds_max_y - self.viewport_h)
+
+    -- Screen shake
+    if self.shake_timer > 0 then
+      self.shake_timer -= dt
+      if self.shake_timer > 0 then
+        var mag = self.shake_mag * (self.shake_timer / max(self.shake_timer + dt, 0.001))
+        self.shake_x = (random() * 2 - 1) * mag
+        self.shake_y = (random() * 2 - 1) * mag
+      else
+        self.shake_timer = 0.0
+        self.shake_x = 0.0
+        self.shake_y = 0.0
+      end
+    else
+      self.shake_x = 0.0
+      self.shake_y = 0.0
+    end
+
+    -- Update children
+    self.children:forEach(func(c) c:update(dt) end)
+  end
+
+  func screenToWorld(sx, sy)
+    return {
+      x = (sx / self.zoom) + self.transform.x,
+      y = (sy / self.zoom) + self.transform.y
+    }
+  end
+
+  func worldToScreen(wx, wy)
+    return {
+      x = (wx - self.transform.x) * self.zoom,
+      y = (wy - self.transform.y) * self.zoom
+    }
+  end
+
+  func isVisible(wx, wy, margin)
+    var m = margin ?? 0
+    var sx = (wx - self.transform.x) * self.zoom
+    var sy = (wy - self.transform.y) * self.zoom
+    return sx >= -m and sx <= self.viewport_w + m and
+           sy >= -m and sy <= self.viewport_h + m
+  end
+
+  func summary()
+    return f"Camera2D pos=({self.transform.x},{self.transform.y}) zoom={self.zoom} viewport={self.viewport_w}x{self.viewport_h}"
+  end
+end
+
+-- ============================================================
+-- LAYER
+-- Named draw group with sorting
+-- ============================================================
+
+Class Layer
+  var name    = ""
+  var z       = 0
+  var visible = true
+  var nodes   = nil
+  var parallax_x = 1.0
+  var parallax_y = 1.0
+
+  constructor(name, z)
+    self.name  = name
+    self.z     = z ?? 0
+    self.nodes = Array()
+  end
+
+  func add(node)
+    node.layer = self.z
+    self.nodes:push(node)
+    return node
+  end
+
+  func remove(node)
+    FOR i = 1, self.nodes:len() DO
+      if self.nodes:get(i) == node then
+        self.nodes:remove(i)
+        return true
+      end
+    END
+    return false
+  end
+
+  func update(dt)
+    if not self.visible then return end
+    self.nodes:forEach(func(n) n:update(dt) end)
+  end
+
+  func render(camera)
+    if not self.visible then return end
+    -- sort by z_order
+    var sorted = Array()
+    self.nodes:forEach(func(n)
+      if n.visible then sorted:push(n) end
+    end)
+    sorted:sort(func(a, b) return a.z_order < b.z_order end)
+    sorted:forEach(func(n) n:render() end)
+  end
+
+  func count() return self.nodes:len() end
+
+  func setParallax(px, py)
+    self.parallax_x = px
+    self.parallax_y = py ?? px
+  end
+end
+
+-- ============================================================
+-- SCENE TRANSITION
+-- Animated transitions between scenes
+-- ============================================================
+
+Class SceneTransition
+  var type     = "fade"   -- fade, slide_left, slide_right, zoom
+  var duration = 0.5
+  var elapsed  = 0.0
+  var done     = false
+  var on_midpoint = nil   -- callback at 50% transition
+  var on_done     = nil   -- callback when complete
+
+  constructor(type, duration)
+    self.type     = type ?? "fade"
+    self.duration = duration ?? 0.5
+  end
+
+  func progress()
+    return clamp(self.elapsed / max(self.duration, 0.001), 0, 1)
+  end
+
+  func update(dt)
+    if self.done then return end
+    var prev = self:progress()
+    self.elapsed += dt
+    var curr = self:progress()
+
+    if prev < 0.5 and curr >= 0.5 then
+      if self.on_midpoint then self.on_midpoint() end
+    end
+
+    if curr >= 1.0 then
+      self.done = true
+      if self.on_done then self.on_done() end
+    end
+  end
+
+  func alpha()
+    var p = self:progress()
+    if self.type == "fade" then
+      return p < 0.5 and (p * 2.0) or (1.0 - (p - 0.5) * 2.0)
+    end
+    return p
+  end
+
+  func onMidpoint(fn)
+    self.on_midpoint = fn
+    return self
+  end
+
+  func onDone(fn)
+    self.on_done = fn
+    return self
+  end
+end
+
+-- ============================================================
+-- SCENE
+-- Root of a scene graph with update/render loop
+-- ============================================================
+
+Class Scene
+  var name        = ""
+  var root        = nil
+  var camera      = nil
+  var layers      = nil
+  var layer_order = nil   -- sorted layer z values
+  var active      = true
+  var visible     = true
+  var paused      = false
+  var transition  = nil
+  var events      = nil
+  var time        = 0.0
+  var frame       = 0
+  var on_enter    = nil
+  var on_exit     = nil
+  var on_pause    = nil
+  var on_resume   = nil
+  var bg_color    = {r=0.1, g=0.1, b=0.15, a=1.0}
+  var node_count  = 0
+
+  constructor(name)
+    self.name       = name ?? "Scene"
+    self.root       = SceneNode.new("root")
+    self.root._scene = self
+    self.camera     = Camera2D.new(800, 600)
+    self.layers     = {}
+    self.layer_order = Array()
+    self.events     = EventBus.new()
+    -- Create default layers
+    self:addLayer("background",  -100)
+    self:addLayer("world",          0)
+    self:addLayer("characters",    10)
+    self:addLayer("effects",       20)
+    self:addLayer("ui",           100)
+  end
+
+  -- ---- Layers ----
+
+  func addLayer(name, z)
+    var layer = Layer.new(name, z ?? 0)
+    self.layers[name] = layer
+    -- Insert z value sorted
+    self.layer_order:push(z ?? 0)
+    self.layer_order:sort(func(a, b) return a < b end)
+    return layer
+  end
+
+  func getLayer(name)
+    return self.layers[name]
+  end
+
+  func addToLayer(layer_name, node)
+    var layer = self.layers[layer_name]
+    if not layer then
+      PRINT f"[Scene] Layer '{layer_name}' not found, adding to 'world'"
+      layer = self.layers["world"]
+    end
+    layer:add(node)
+    node._scene = self
+    self.node_count += 1
+    self.root:addChild(node)
+    return node
+  end
+
+  -- ---- Node management ----
+
+  func add(node, layer_name)
+    return self:addToLayer(layer_name ?? "world", node)
+  end
+
+  func remove(node)
+    node:detach()
+    var k = next(self.layers)
+    while k ~= nil do
+      self.layers[k]:remove(node)
+      k = next(self.layers, k)
+    end
+    self.node_count -= 1
+  end
+
+  func find(name)
+    return self.root:findChildDeep(name)
+  end
+
+  func findByTag(tag)
+    return self.root:findByTag(tag)
+  end
+
+  -- ---- Events ----
+
+  func on(event, fn)   self.events:on(event, fn) end
+  func once(event, fn) self.events:once(event, fn) end
+  func emit(event, d)  self.events:emit(event, d) end
+
+  -- ---- Lifecycle ----
+
+  func enter()
+    self.active = true
+    self.visible = true
+    if self.on_enter then self.on_enter(self) end
+    self.events:emit("scene_enter", {scene=self})
+  end
+
+  func exit()
+    self.active = false
+    if self.on_exit then self.on_exit(self) end
+    self.events:emit("scene_exit", {scene=self})
+  end
+
+  func pause()
+    self.paused = true
+    if self.on_pause then self.on_pause(self) end
+    self.events:emit("scene_pause", {scene=self})
+  end
+
+  func resume()
+    self.paused = false
+    if self.on_resume then self.on_resume(self) end
+    self.events:emit("scene_resume", {scene=self})
+  end
+
+  -- ---- Transition ----
+
+  func transitionTo(other_scene, transition_type, duration)
+    var t = SceneTransition.new(transition_type, duration)
+    t:onMidpoint(func()
+      self:exit()
+      other_scene:enter()
+    end)
+    t:onDone(func()
+      self.transition = nil
+    end)
+    self.transition = t
+    return t
+  end
+
+  -- ---- Update / Render ----
+
+  func update(dt)
+    if not self.active then return end
+    if self.transition then self.transition:update(dt) end
+    if self.paused then return end
+
+    self.time  += dt
+    self.frame += 1
+
+    -- Update camera
+    self.camera:update(dt)
+
+    -- Update transforms from root
+    self.root:_updateTransforms(nil)
+
+    -- Update layers
+    var k = next(self.layers)
+    while k ~= nil do
+      self.layers[k]:update(dt)
+      k = next(self.layers, k)
+    end
+
+    self.events:emit("scene_update", {scene=self, dt=dt})
+  end
+
+  func render()
+    if not self.visible then return end
+
+    -- Render layers in z order
+    FOR i = 1, self.layer_order:len() DO
+      var z = self.layer_order:get(i)
+      var k = next(self.layers)
+      while k ~= nil do
+        if self.layers[k].z == z then
+          self.layers[k]:render(self.camera)
+        end
+        k = next(self.layers, k)
+      end
+    END
+
+    self.events:emit("scene_render", {scene=self})
+  end
+
+  -- ---- Status ----
+
+  func status()
+    PRINT f"=== Scene: {self.name} ==="
+    PRINT f"  Nodes     : {self.node_count}"
+    PRINT f"  Frame     : {self.frame}"
+    PRINT f"  Time      : {self.time}"
+    PRINT f"  Active    : {self.active}"
+    PRINT f"  Paused    : {self.paused}"
+    PRINT f"  Camera    : {self.camera:summary()}"
+    var k = next(self.layers)
+    while k ~= nil do
+      PRINT f"  Layer '{k}': {self.layers[k]:count()} nodes"
+      k = next(self.layers, k)
+    end
+    PRINT "===================="
+  end
+end
+
+-- ============================================================
+-- SCENE MANAGER
+-- Stack-based scene management
+-- ============================================================
+
+Class SceneManager
+  var scenes       = nil   -- name -> Scene
+  var stack        = nil   -- Array<Scene> (top = current)
+  var transition   = nil   -- active transition
+  var on_change    = nil   -- callbacks
+  var default_dt   = 0.016
+
+  constructor()
+    self.scenes    = {}
+    self.stack     = Array()
+    self.on_change = Array()
+  end
+
+  func register(scene)
+    self.scenes[scene.name] = scene
+    return self
+  end
+
+  func current()
+    var n = self.stack:len()
+    if n == 0 then return nil end
+    return self.stack:get(n)
+  end
+
+  func push(name_or_scene, transition_type)
+    var scene = nil
+    if typeof(name_or_scene) == "string" then
+      scene = self.scenes[name_or_scene]
+      if not scene then
+        PRINT f"[SceneManager] Scene '{name_or_scene}' not found"
+        return false
+      end
+    else
+      scene = name_or_scene
+    end
+
+    var prev = self:current()
+    if prev then prev:pause() end
+
+    self.stack:push(scene)
+    scene:enter()
+    self.on_change:forEach(func(cb) cb(prev, scene, "push") end)
+    return true
+  end
+
+  func pop(transition_type)
+    if self.stack:len() == 0 then return false end
+    var popped = self.stack:pop()
+    popped:exit()
+    var curr = self:current()
+    if curr then curr:resume() end
+    self.on_change:forEach(func(cb) cb(popped, curr, "pop") end)
+    return true
+  end
+
+  func replace(name_or_scene, transition_type)
+    self:pop()
+    return self:push(name_or_scene, transition_type)
+  end
+
+  func switchTo(name_or_scene, transition_type)
+    while self.stack:len() > 0 do
+      self.stack:pop():exit()
+    end
+    return self:push(name_or_scene, transition_type)
+  end
+
+  func onChange(fn)
+    self.on_change:push(fn)
+    return self
+  end
+
+  func update(dt)
+    var scene = self:current()
+    if scene then scene:update(dt) end
+  end
+
+  func render()
+    -- render all scenes in stack (for overlay scenes)
+    FOR i = 1, self.stack:len() DO
+      self.stack:get(i):render()
+    END
+  end
+
+  func stackDepth() return self.stack:len() end
+
+  func status()
+    PRINT "=== SceneManager ==="
+    PRINT f"  Stack depth : {self:stackDepth()}"
+    PRINT f"  Scenes reg. : {#self.scenes}"
+    var curr = self:current()
+    if curr then PRINT f"  Current     : {curr.name}" end
+    PRINT "===================="
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST
+-- ============================================================
+
+func scene_test()
+  PRINT "=== Scene Graph Island Test (Part 13) ==="
+
+  -- Test 1: Transform
+  var t = Transform.new(10, 20)
+  assert(t.x == 10, "Expected x=10")
+  assert(t.y == 20, "Expected y=20")
+  t:translate(5, -3)
+  assert(t.x == 15, f"Expected x=15 got {t.x}")
+  t:setScale(2, 2)
+  assert(t.sx == 2, "Expected sx=2")
+  PRINT "PASS: Transform basic"
+
+  -- Test 2: Transform world update
+  var parent_t = Transform.new(100, 200)
+  parent_t:updateWorld(nil)
+  t:updateWorld(parent_t)
+  assert(t.world_x == 100 + 15*1, f"Expected world_x={100+15} got {t.world_x}")
+  PRINT f"PASS: Transform world update, world_x={t.world_x}"
+
+  -- Test 3: SceneNode
+  var node = SceneNode.new("hero")
+  assert(node.name == "hero", "Expected name")
+  assert(node.active == true, "Expected active")
+  assert(node.visible == true, "Expected visible")
+  node:setPos(50, 60)
+  assert(node:getX() == 50, f"Expected x=50 got {node:getX()}")
+  PRINT "PASS: SceneNode creation and setPos"
+
+  -- Test 4: Hierarchy
+  var parent_node = SceneNode.new("parent")
+  var child1 = SceneNode.new("child1")
+  var child2 = SceneNode.new("child2")
+  parent_node:addChild(child1)
+  parent_node:addChild(child2)
+  assert(parent_node:childCount() == 2, f"Expected 2 children, got {parent_node:childCount()}")
+  assert(child1.parent == parent_node, "Expected parent ref")
+  PRINT "PASS: Hierarchy addChild"
+
+  -- Test 5: findChild / findChildDeep
+  var grandchild = SceneNode.new("gc1")
+  child1:addChild(grandchild)
+  var found = parent_node:findChild("child1")
+  assert(found == child1, "Expected child1")
+  var deep = parent_node:findChildDeep("gc1")
+  assert(deep == grandchild, "Expected grandchild")
+  PRINT "PASS: findChild / findChildDeep"
+
+  -- Test 6: Tag search
+  child1.tag = "enemy"
+  child2.tag = "enemy"
+  grandchild.tag = "item"
+  var enemies = parent_node:findByTag("enemy")
+  assert(enemies:len() == 2, f"Expected 2 enemies, got {enemies:len()}")
+  PRINT f"PASS: findByTag found {enemies:len()} enemies"
+
+  -- Test 7: removeChild + detach
+  parent_node:removeChild(child2)
+  assert(parent_node:childCount() == 1, f"Expected 1 child, got {parent_node:childCount()}")
+  child1:detach()
+  assert(parent_node:childCount() == 0, "Expected 0 children after detach")
+  PRINT "PASS: removeChild / detach"
+
+  -- Test 8: Components on node
+  node:set("Health", {hp=100, max_hp=100})
+  node:set("Sprite", {texture="hero.png", w=32, h=48})
+  assert(node:has("Health"), "Expected Health")
+  var h = node:get("Health")
+  assert(h.hp == 100, f"Expected hp=100 got {h.hp}")
+  node:unset("Health")
+  assert(not node:has("Health"), "Expected Health removed")
+  PRINT "PASS: Node components"
+
+  -- Test 9: Camera2D
+  var cam = Camera2D.new(800, 600)
+  cam.transform.x = 0
+  cam.transform.y = 0
+  cam:setZoom(2.0)
+  assert(cam.zoom == 2.0, f"Expected zoom=2.0 got {cam.zoom}")
+  var screen = cam:worldToScreen(400, 300)
+  assert(screen.x == 800, f"Expected screen.x=800 got {screen.x}")
+  var world_pos = cam:screenToWorld(800, 600)
+  assert(world_pos.x == 400, f"Expected world.x=400 got {world_pos.x}")
+  PRINT f"PASS: Camera2D worldToScreen/screenToWorld"
+
+  -- Test 10: Camera follow
+  var target = SceneNode.new("target")
+  target:setPos(500, 300)
+  target:_updateTransforms(nil)
+  cam:follow(target, 1.0)
+  cam:update(0.5)
+  assert(cam.transform.x > 0, "Camera should have moved toward target")
+  PRINT f"PASS: Camera follow, cam.x={cam.transform.x}"
+
+  -- Test 11: Camera isVisible
+  cam.transform.x = 0
+  cam.transform.y = 0
+  cam:setZoom(1.0)
+  assert(cam:isVisible(400, 300), "Expected center point visible")
+  assert(not cam:isVisible(2000, 2000), "Expected far point invisible")
+  PRINT "PASS: Camera isVisible"
+
+  -- Test 12: Scene creation
+  var scene = Scene.new("GameScene")
+  assert(scene.name == "GameScene", "Expected name")
+  assert(scene.root ~= nil, "Expected root node")
+  assert(scene.camera ~= nil, "Expected camera")
+  PRINT f"PASS: Scene created with {#scene.layers} layers"
+
+  -- Test 13: Add nodes to scene
+  var hero = SceneNode.new("hero")
+  scene:add(hero, "characters")
+  assert(scene.node_count == 1, f"Expected 1 node, got {scene.node_count}")
+  var bg = SceneNode.new("background")
+  scene:add(bg, "background")
+  assert(scene.node_count == 2, f"Expected 2 nodes, got {scene.node_count}")
+  PRINT f"PASS: Added {scene.node_count} nodes to scene"
+
+  -- Test 14: Scene find
+  var found_hero = scene:find("hero")
+  assert(found_hero ~= nil, "Expected to find hero")
+  assert(found_hero.name == "hero", "Expected hero")
+  PRINT "PASS: Scene find by name"
+
+  -- Test 15: Scene update / events
+  var updated = false
+  scene:on("scene_update", func(data)
+    updated = true
+  end)
+  scene:enter()
+  scene:update(0.016)
+  assert(updated, "Expected scene_update event")
+  PRINT "PASS: Scene update event"
+
+  -- Test 16: on_update callback on node
+  var node_updated = false
+  hero.on_update = func(n, dt)
+    node_updated = true
+  end
+  scene:update(0.016)
+  assert(node_updated, "Expected node on_update called")
+  PRINT "PASS: Node on_update callback"
+
+  -- Test 17: Transition
+  var t2 = SceneTransition.new("fade", 1.0)
+  t2:update(0.3)
+  assert(t2:progress() > 0, "Expected progress > 0")
+  assert(not t2.done, "Expected not done")
+  t2:update(1.0)
+  assert(t2.done, "Expected done after full duration")
+  PRINT f"PASS: SceneTransition progress={t2:progress()}"
+
+  -- Test 18: SceneManager
+  var mgr = SceneManager.new()
+  var scene2 = Scene.new("MenuScene")
+  mgr:register(scene)
+  mgr:register(scene2)
+  mgr:push("GameScene")
+  assert(mgr:stackDepth() == 1, f"Expected depth 1, got {mgr:stackDepth()}")
+  assert(mgr:current().name == "GameScene", "Expected GameScene current")
+  PRINT "PASS: SceneManager push"
+
+  mgr:push("MenuScene")
+  assert(mgr:stackDepth() == 2, "Expected depth 2")
+  assert(mgr:current().name == "MenuScene", "Expected MenuScene on top")
+  mgr:pop()
+  assert(mgr:stackDepth() == 1, "Expected depth 1 after pop")
+  PRINT "PASS: SceneManager push/pop"
+
+  -- Test 19: Layer
+  var layer = Layer.new("test", 5)
+  var n1 = SceneNode.new("n1")
+  var n2 = SceneNode.new("n2")
+  n1.z_order = 2
+  n2.z_order = 1
+  layer:add(n1)
+  layer:add(n2)
+  assert(layer:count() == 2, f"Expected 2 nodes, got {layer:count()}")
+  PRINT "PASS: Layer add/count"
+
+  -- Test 20: Screen shake
+  var shake_cam = Camera2D.new(800, 600)
+  shake_cam:shake(5.0, 0.5)
+  shake_cam:update(0.1)
+  assert(shake_cam.shake_timer > 0, "Expected shake active")
+  shake_cam:update(2.0)
+  assert(shake_cam.shake_timer <= 0, "Expected shake timer done")
+  assert(shake_cam.shake_x == 0.0 and shake_cam.shake_y == 0.0, "Expected shake ended")
+  PRINT "PASS: Camera screen shake"
+
+  scene:status()
+  mgr:status()
+  PRINT "=== All Scene Graph tests passed ==="
+end
+
+if __MAIN__ then scene_test() end

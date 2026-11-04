@@ -1,0 +1,5 @@
+Class K
+    func get() return 7 end
+end
+var k = new K()
+PRINT k : get()

@@ -1,0 +1,6 @@
+-- expect: none
+Class A
+  func f() return 1 end
+end
+var a = new A()
+PRINT(a:f())

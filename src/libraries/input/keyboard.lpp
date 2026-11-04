@@ -1,0 +1,452 @@
+-- Lua++ Keyboard Input Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 05 -- input/keyboard.lpp
+--
+-- Full keyboard input system for games:
+-- key states, bindings, combos, text input
+
+-- ============================================================
+-- KEY CODES -- standard key identifiers
+-- ============================================================
+
+Class KeyCode
+    -- Letters
+    static var A = "a"  static var B = "b"  static var C = "c"
+    static var D = "d"  static var E = "e"  static var F = "f"
+    static var G = "g"  static var H = "h"  static var I = "i"
+    static var J = "j"  static var K = "k"  static var L = "l"
+    static var M = "m"  static var N = "n"  static var O = "o"
+    static var P = "p"  static var Q = "q"  static var R = "r"
+    static var S = "s"  static var T = "t"  static var U = "u"
+    static var V = "v"  static var W = "w"  static var X = "x"
+    static var Y = "y"  static var Z = "z"
+
+    -- Numbers
+    static var NUM0 = "0"  static var NUM1 = "1"  static var NUM2 = "2"
+    static var NUM3 = "3"  static var NUM4 = "4"  static var NUM5 = "5"
+    static var NUM6 = "6"  static var NUM7 = "7"  static var NUM8 = "8"
+    static var NUM9 = "9"
+
+    -- Function keys
+    static var F1  = "f1"   static var F2  = "f2"   static var F3  = "f3"
+    static var F4  = "f4"   static var F5  = "f5"   static var F6  = "f6"
+    static var F7  = "f7"   static var F8  = "f8"   static var F9  = "f9"
+    static var F10 = "f10"  static var F11 = "f11"  static var F12 = "f12"
+
+    -- Special keys
+    static var SPACE      = "space"
+    static var ENTER      = "return"
+    static var ESCAPE     = "escape"
+    static var BACKSPACE  = "backspace"
+    static var TAB        = "tab"
+    static var DELETE     = "delete"
+    static var INSERT     = "insert"
+    static var HOME       = "home"
+    static var END        = "end"
+    static var PAGEUP     = "pageup"
+    static var PAGEDOWN   = "pagedown"
+
+    -- Arrow keys
+    static var UP    = "up"
+    static var DOWN  = "down"
+    static var LEFT  = "left"
+    static var RIGHT = "right"
+
+    -- Modifiers
+    static var LSHIFT = "lshift"
+    static var RSHIFT = "rshift"
+    static var LCTRL  = "lctrl"
+    static var RCTRL  = "rctrl"
+    static var LALT   = "lalt"
+    static var RALT   = "ralt"
+    static var LSUPER = "lgui"
+    static var RSUPER = "rgui"
+
+    -- Numpad
+    static var NP0    = "kp0"   static var NP1 = "kp1"
+    static var NP2    = "kp2"   static var NP3 = "kp3"
+    static var NP4    = "kp4"   static var NP5 = "kp5"
+    static var NP6    = "kp6"   static var NP7 = "kp7"
+    static var NP8    = "kp8"   static var NP9 = "kp9"
+    static var NPPLUS = "kp+"   static var NPMINUS = "kp-"
+    static var NPSTAR = "kp*"   static var NPSLASH = "kp/"
+    static var NPENTER = "kpenter"
+    static var NPDOT  = "kp."
+end
+
+-- ============================================================
+-- KEY STATE -- tracks current/previous frame state
+-- ============================================================
+
+Class KeyState
+    var current  = false
+    var previous = false
+
+    func update(isDown)
+        self.previous = self.current
+        self.current  = isDown
+    end
+
+    func isDown()    return self.current end
+    func isUp()      return not self.current end
+    func justPressed()
+        return self.current and not self.previous
+    end
+    func justReleased()
+        return not self.current and self.previous
+    end
+end
+
+-- ============================================================
+-- KEYBOARD -- main keyboard input manager
+-- ============================================================
+
+Class Keyboard
+    var states       = nil
+    var bindings     = nil
+    var textBuffer   = ""
+    var textMode     = false
+    var repeatDelay  = 0.5
+    var repeatRate   = 0.05
+    var repeatTimers = nil
+    var onKeyDown    = nil
+    var onKeyUp      = nil
+    var onTextInput  = nil
+
+    func init()
+        self.states       = {}
+        self.bindings     = {}
+        self.repeatTimers = {}
+        self.textBuffer   = ""
+        self.textMode     = false
+    end
+
+    -- Called by engine each frame with list of held keys
+    func update(heldKeys, dt)
+        -- mark all as not current
+        var keys = self.states
+        -- update states for held keys
+        FOR i = 1, len(heldKeys) DO
+            var k = heldKeys[i]
+            IF self.states[k] == nil THEN
+                self.states[k] = KeyState()
+            END
+            self.states[k].update(true)
+        END
+        -- update states for released keys
+        FOR key, state IN self.states DO
+            IF not self.isInList(heldKeys, key) THEN
+                state.update(false)
+            END
+        END
+    end
+
+    func isInList(list, val)
+        FOR i = 1, len(list) DO
+            IF list[i] == val THEN return true END
+        END
+        return false
+    end
+
+    func getState(key)
+        IF self.states[key] == nil THEN
+            self.states[key] = KeyState()
+        END
+        return self.states[key]
+    end
+
+    func isDown(key)
+        return self.getState(key).isDown()
+    end
+
+    func isUp(key)
+        return self.getState(key).isUp()
+    end
+
+    func justPressed(key)
+        return self.getState(key).justPressed()
+    end
+
+    func justReleased(key)
+        return self.getState(key).justReleased()
+    end
+
+    -- Check if any of the keys are down
+    func anyDown(keys)
+        FOR i = 1, len(keys) DO
+            IF self.isDown(keys[i]) THEN return true END
+        END
+        return false
+    end
+
+    -- Check if all keys are down simultaneously (combo)
+    func allDown(keys)
+        FOR i = 1, len(keys) DO
+            IF not self.isDown(keys[i]) THEN return false END
+        END
+        return true
+    end
+
+    -- Modifier checks
+    func isShift()
+        return self.isDown(KeyCode.LSHIFT) or self.isDown(KeyCode.RSHIFT)
+    end
+
+    func isCtrl()
+        return self.isDown(KeyCode.LCTRL) or self.isDown(KeyCode.RCTRL)
+    end
+
+    func isAlt()
+        return self.isDown(KeyCode.LALT) or self.isDown(KeyCode.RALT)
+    end
+
+    -- Bind an action name to a key
+    func bind(action, key)
+        self.bindings[action] = key
+        return self
+    end
+
+    -- Bind action to multiple keys (any triggers)
+    func bindMulti(action, keys)
+        self.bindings[action] = keys
+        return self
+    end
+
+    -- Check action binding
+    func action(name)
+        var binding = self.bindings[name]
+        IF binding == nil THEN return false END
+        IF type(binding) == "string" THEN
+            return self.isDown(binding)
+        END
+        return self.anyDown(binding)
+    end
+
+    func actionPressed(name)
+        var binding = self.bindings[name]
+        IF binding == nil THEN return false END
+        IF type(binding) == "string" THEN
+            return self.justPressed(binding)
+        END
+        FOR i = 1, len(binding) DO
+            IF self.justPressed(binding[i]) THEN return true END
+        END
+        return false
+    end
+
+    func actionReleased(name)
+        var binding = self.bindings[name]
+        IF binding == nil THEN return false END
+        IF type(binding) == "string" THEN
+            return self.justReleased(binding)
+        END
+        FOR i = 1, len(binding) DO
+            IF self.justReleased(binding[i]) THEN return true END
+        END
+        return false
+    end
+
+    -- Axis input: returns -1, 0, or 1
+    func axis(negKey, posKey)
+        var val = 0
+        IF self.isDown(negKey) THEN val = val - 1 END
+        IF self.isDown(posKey) THEN val = val + 1 END
+        return val
+    end
+
+    -- 2D movement axis
+    func axisVec2(leftKey, rightKey, upKey, downKey)
+        var v = Vec2()
+        v.x = self.axis(leftKey, rightKey)
+        v.y = self.axis(upKey, downKey)
+        return v
+    end
+
+    -- WASD movement
+    func wasd()
+        return self.axisVec2(
+            KeyCode.A, KeyCode.D,
+            KeyCode.W, KeyCode.S
+        )
+    end
+
+    -- Arrow key movement
+    func arrows()
+        return self.axisVec2(
+            KeyCode.LEFT,  KeyCode.RIGHT,
+            KeyCode.UP,    KeyCode.DOWN
+        )
+    end
+
+    -- Text input mode
+    func startTextInput()
+        self.textMode   = true
+        self.textBuffer = ""
+    end
+
+    func stopTextInput()
+        self.textMode = false
+    end
+
+    func getTextBuffer()
+        return self.textBuffer
+    end
+
+    func clearTextBuffer()
+        self.textBuffer = ""
+        return self
+    end
+
+    func onText(char)
+        IF not self.textMode THEN return END
+        IF char == "backspace" THEN
+            IF strlen(self.textBuffer) > 0 THEN
+                self.textBuffer = strsub(
+                    self.textBuffer, 1,
+                    strlen(self.textBuffer) - 1
+                )
+            END
+        ELSE
+            self.textBuffer = self.textBuffer .. char
+        END
+        IF self.onTextInput != nil THEN
+            self.onTextInput(self.textBuffer)
+        END
+    end
+
+    -- Common game shortcuts
+    func isQuit()
+        return self.isDown(KeyCode.ESCAPE) or
+               (self.isAlt() and self.isDown(KeyCode.F4))
+    end
+
+    func isFullscreen()
+        return self.isAlt() and self.justPressed(KeyCode.ENTER)
+    end
+
+    func isScreenshot()
+        return self.justPressed(KeyCode.F12)
+    end
+
+    func isPause()
+        return self.justPressed(KeyCode.ESCAPE) or
+               self.justPressed(KeyCode.P)
+    end
+
+    func toString()
+        return "Keyboard[input manager]"
+    end
+end
+
+-- ============================================================
+-- INPUT MAP -- configurable action-to-key mapping
+-- ============================================================
+
+Class InputMap
+    var keyboard = nil
+    var actions  = nil
+
+    func init(kb)
+        self.keyboard = kb
+        self.actions  = {}
+    end
+
+    func addAction(name, primaryKey, altKey)
+        self.actions[name] = {
+            primary = primaryKey,
+            alt     = altKey ?? nil
+        }
+        return self
+    end
+
+    func removeAction(name)
+        self.actions[name] = nil
+        return self
+    end
+
+    func isAction(name)
+        var a = self.actions[name]
+        IF a == nil THEN return false END
+        IF self.keyboard.isDown(a.primary) THEN return true END
+        IF a.alt != nil THEN
+            return self.keyboard.isDown(a.alt)
+        END
+        return false
+    end
+
+    func isActionPressed(name)
+        var a = self.actions[name]
+        IF a == nil THEN return false END
+        IF self.keyboard.justPressed(a.primary) THEN return true END
+        IF a.alt != nil THEN
+            return self.keyboard.justPressed(a.alt)
+        END
+        return false
+    end
+
+    func isActionReleased(name)
+        var a = self.actions[name]
+        IF a == nil THEN return false END
+        IF self.keyboard.justReleased(a.primary) THEN return true END
+        IF a.alt != nil THEN
+            return self.keyboard.justReleased(a.alt)
+        END
+        return false
+    end
+
+    -- Remap action key at runtime
+    func remap(name, newKey)
+        IF self.actions[name] != nil THEN
+            self.actions[name].primary = newKey
+        END
+        return self
+    end
+
+    -- Default game controls
+    static func defaultFPS(kb)
+        var map = InputMap()
+        map.init(kb)
+        map.addAction("move_forward",  KeyCode.W,      KeyCode.UP)
+        map.addAction("move_back",     KeyCode.S,      KeyCode.DOWN)
+        map.addAction("move_left",     KeyCode.A,      KeyCode.LEFT)
+        map.addAction("move_right",    KeyCode.D,      KeyCode.RIGHT)
+        map.addAction("jump",          KeyCode.SPACE,  nil)
+        map.addAction("crouch",        KeyCode.LCTRL,  nil)
+        map.addAction("sprint",        KeyCode.LSHIFT, nil)
+        map.addAction("fire",          KeyCode.F,      nil)
+        map.addAction("reload",        KeyCode.R,      nil)
+        map.addAction("interact",      KeyCode.E,      nil)
+        map.addAction("pause",         KeyCode.ESCAPE, nil)
+        map.addAction("map",           KeyCode.M,      nil)
+        map.addAction("inventory",     KeyCode.I,      nil)
+        return map
+    end
+
+    static func defaultPlatformer(kb)
+        var map = InputMap()
+        map.init(kb)
+        map.addAction("move_left",   KeyCode.A,      KeyCode.LEFT)
+        map.addAction("move_right",  KeyCode.D,      KeyCode.RIGHT)
+        map.addAction("jump",        KeyCode.SPACE,  KeyCode.W)
+        map.addAction("run",         KeyCode.LSHIFT, nil)
+        map.addAction("duck",        KeyCode.S,      KeyCode.DOWN)
+        map.addAction("attack",      KeyCode.J,      nil)
+        map.addAction("special",     KeyCode.K,      nil)
+        map.addAction("pause",       KeyCode.ESCAPE, nil)
+        return map
+    end
+
+    static func defaultTopDown(kb)
+        var map = InputMap()
+        map.init(kb)
+        map.addAction("up",      KeyCode.W,      KeyCode.UP)
+        map.addAction("down",    KeyCode.S,      KeyCode.DOWN)
+        map.addAction("left",    KeyCode.A,      KeyCode.LEFT)
+        map.addAction("right",   KeyCode.D,      KeyCode.RIGHT)
+        map.addAction("action",  KeyCode.SPACE,  KeyCode.ENTER)
+        map.addAction("cancel",  KeyCode.ESCAPE, nil)
+        map.addAction("menu",    KeyCode.M,      nil)
+        return map
+    end
+end

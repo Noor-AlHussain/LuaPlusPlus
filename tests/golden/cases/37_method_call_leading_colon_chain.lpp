@@ -1,0 +1,16 @@
+Class Counter
+    func init() self.n = 0 end
+    func inc()
+        self.n = self.n + 1
+        return self
+    end
+    func get() return self.n end
+end
+var c = new Counter()
+var total = c
+    :inc()
+    :inc()
+    :inc()
+    :get()
+PRINT total
+PRINT c:inc():get()

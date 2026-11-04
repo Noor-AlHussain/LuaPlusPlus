@@ -1,0 +1,443 @@
+-- math/matrix4.lpp
+-- Lua++ 4x4 Matrix Library — 3D transforms, projections, view matrices
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random,pow,
+--   atan,log,exp,tan (NOT asin,acos,fmod)
+--
+-- Self-contained by design (no cross-file `require` of
+-- math/vector.lpp or math/quaternion.lpp), matching this stdlib's
+-- existing convention of every file being independently
+-- runnable/testable on its own -- points/vectors here are plain
+-- {x=,y=,z=} tables, and Mat4.fromQuaternion() accepts a plain
+-- {x=,y=,z=,w=} table rather than requiring quaternion.lpp's
+-- Quaternion class specifically (so either that class's instances OR
+-- a bare table both work as input).
+--
+-- Storage/convention: row-major, 16 elements addressed 1-based via
+-- :get(row,col)/:set(row,col,value) (row,col in 1..4). Points are
+-- transformed as column vectors: v' = M * v, i.e.
+-- v'[row] = sum_col( M[row][col] * v[col] ). This is the convention
+-- under which the standard translation/rotation/projection/lookAt
+-- formulas below are written and internally consistent with each
+-- other and with :multiply() (standard matrix multiplication, so
+-- composing transforms via repeated :multiply() calls behaves exactly
+-- like composing them mathematically).
+--
+-- Classes:
+--   Mat4 -- a 4x4 matrix: construction (identity/translation/scaling/
+--           rotation/quaternion/perspective/orthographic/lookAt),
+--           multiplication, point/vector transformation, transpose
+
+-- ============================================================
+-- MAT4
+-- ============================================================
+
+Class Mat4
+    var e = nil   -- Array of 16 numbers, row-major (row1: 1-4, row2: 5-8, ...)
+
+    -- With no arguments, constructs the identity matrix. `elements`
+    -- (optional) is an Array of exactly 16 numbers, row-major.
+    constructor(elements)
+        if elements != nil then
+            self.e = elements
+        else
+            self.e = Array(
+                1.0, 0.0, 0.0, 0.0,
+                0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+                0.0, 0.0, 0.0, 1.0
+            )
+        end
+    end
+
+    static func identity()
+        return Mat4()
+    end
+
+    static func translation(x, y, z)
+        return Mat4(Array(
+            1.0, 0.0, 0.0, x,
+            0.0, 1.0, 0.0, y,
+            0.0, 0.0, 1.0, z,
+            0.0, 0.0, 0.0, 1.0
+        ))
+    end
+
+    static func scaling(sx, sy, sz)
+        return Mat4(Array(
+            sx,  0.0, 0.0, 0.0,
+            0.0, sy,  0.0, 0.0,
+            0.0, 0.0, sz,  0.0,
+            0.0, 0.0, 0.0, 1.0
+        ))
+    end
+
+    static func rotationX(radians)
+        var c = cos(radians)
+        var s = sin(radians)
+        return Mat4(Array(
+            1.0, 0.0, 0.0, 0.0,
+            0.0, c,  -s,   0.0,
+            0.0, s,   c,   0.0,
+            0.0, 0.0, 0.0, 1.0
+        ))
+    end
+
+    static func rotationY(radians)
+        var c = cos(radians)
+        var s = sin(radians)
+        return Mat4(Array(
+             c,   0.0, s,   0.0,
+             0.0, 1.0, 0.0, 0.0,
+            -s,   0.0, c,   0.0,
+             0.0, 0.0, 0.0, 1.0
+        ))
+    end
+
+    static func rotationZ(radians)
+        var c = cos(radians)
+        var s = sin(radians)
+        return Mat4(Array(
+            c,  -s,   0.0, 0.0,
+            s,   c,   0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0
+        ))
+    end
+
+    -- `q`: any table with x/y/z/w fields (a math/quaternion.lpp
+    -- Quaternion instance works fine here, but so does a bare table
+    -- -- this file doesn't require that class specifically). Assumes
+    -- `q` is already unit-length; normalize it first if unsure.
+    static func fromQuaternion(q)
+        var x = q.x
+        var y = q.y
+        var z = q.z
+        var w = q.w
+
+        var m11 = 1.0 - 2.0 * (y * y + z * z)
+        var m12 = 2.0 * (x * y - w * z)
+        var m13 = 2.0 * (x * z + w * y)
+
+        var m21 = 2.0 * (x * y + w * z)
+        var m22 = 1.0 - 2.0 * (x * x + z * z)
+        var m23 = 2.0 * (y * z - w * x)
+
+        var m31 = 2.0 * (x * z - w * y)
+        var m32 = 2.0 * (y * z + w * x)
+        var m33 = 1.0 - 2.0 * (x * x + y * y)
+
+        return Mat4(Array(
+            m11, m12, m13, 0.0,
+            m21, m22, m23, 0.0,
+            m31, m32, m33, 0.0,
+            0.0, 0.0, 0.0, 1.0
+        ))
+    end
+
+    -- Right-handed perspective projection. `fovYRadians` is the full
+    -- vertical field of view; `aspect` is width/height; `near`/`far`
+    -- are positive distances to the clip planes.
+    static func perspective(fovYRadians, aspect, near, far)
+        var f = 1.0 / tan(fovYRadians * 0.5)
+        var rangeInv = 1.0 / (near - far)
+        return Mat4(Array(
+            f / aspect, 0.0, 0.0,                         0.0,
+            0.0,        f,   0.0,                         0.0,
+            0.0,        0.0, (near + far) * rangeInv,      2.0 * near * far * rangeInv,
+            0.0,        0.0, -1.0,                         0.0
+        ))
+    end
+
+    -- Standard box-to-NDC orthographic projection.
+    static func orthographic(left, right, bottom, top, near, far)
+        var rl = right - left
+        var tb = top - bottom
+        var fn = far - near
+        return Mat4(Array(
+            2.0 / rl, 0.0,      0.0,        -(right + left) / rl,
+            0.0,      2.0 / tb, 0.0,        -(top + bottom) / tb,
+            0.0,      0.0,      -2.0 / fn,  -(far + near) / fn,
+            0.0,      0.0,      0.0,        1.0
+        ))
+    end
+
+    -- Right-handed view matrix: transforms world-space points into
+    -- camera space, where the camera sits at the origin looking down
+    -- -Z. `eye`/`target`/`up` are plain {x=,y=,z=} tables.
+    static func lookAt(eye, target, up)
+        var zx = eye.x - target.x
+        var zy = eye.y - target.y
+        var zz = eye.z - target.z
+        var zlen = sqrt(zx * zx + zy * zy + zz * zz)
+        zx = zx / zlen
+        zy = zy / zlen
+        zz = zz / zlen
+
+        -- xaxis = normalize(cross(up, zaxis))
+        var xx = up.y * zz - up.z * zy
+        var xy = up.z * zx - up.x * zz
+        var xz = up.x * zy - up.y * zx
+        var xlen = sqrt(xx * xx + xy * xy + xz * xz)
+        xx = xx / xlen
+        xy = xy / xlen
+        xz = xz / xlen
+
+        -- yaxis = cross(zaxis, xaxis) (already unit-length, since zaxis and xaxis are orthonormal)
+        var yx = zy * xz - zz * xy
+        var yy = zz * xx - zx * xz
+        var yz = zx * xy - zy * xx
+
+        var tx = -(xx * eye.x + xy * eye.y + xz * eye.z)
+        var ty = -(yx * eye.x + yy * eye.y + yz * eye.z)
+        var tz = -(zx * eye.x + zy * eye.y + zz * eye.z)
+
+        return Mat4(Array(
+            xx, xy, xz, tx,
+            yx, yy, yz, ty,
+            zx, zy, zz, tz,
+            0.0, 0.0, 0.0, 1.0
+        ))
+    end
+
+    func get(row, col)
+        return self.e:get((row - 1) * 4 + col)
+    end
+
+    func set(row, col, value)
+        self.e:set((row - 1) * 4 + col, value)
+    end
+
+    -- Standard matrix multiplication: returns a new Mat4 equal to
+    -- self * other. Composing transforms via repeated :multiply()
+    -- calls follows normal matrix-algebra rules -- e.g.
+    -- T:multiply(R):multiply(S), applied to a point via
+    -- :transformPoint(), scales first, then rotates, then translates
+    -- (right-to-left application order, same as any standard M*v
+    -- transform stack).
+    func multiply(other)
+        var result = Array(
+            0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0
+        )
+        var row = 1
+        WHILE row <= 4 DO
+            var col = 1
+            WHILE col <= 4 DO
+                var sum = 0.0
+                var k = 1
+                WHILE k <= 4 DO
+                    sum = sum + self:get(row, k) * other:get(k, col)
+                    k += 1
+                END
+                result:set((row - 1) * 4 + col, sum)
+                col += 1
+            END
+            row += 1
+        END
+        return Mat4(result)
+    end
+
+    -- Transforms a POINT (w=1 implicitly) -- translation applies.
+    -- Returns a plain {x=,y=,z=} table.
+    func transformPoint(x, y, z)
+        var rx = self:get(1,1)*x + self:get(1,2)*y + self:get(1,3)*z + self:get(1,4)
+        var ry = self:get(2,1)*x + self:get(2,2)*y + self:get(2,3)*z + self:get(2,4)
+        var rz = self:get(3,1)*x + self:get(3,2)*y + self:get(3,3)*z + self:get(3,4)
+        var rw = self:get(4,1)*x + self:get(4,2)*y + self:get(4,3)*z + self:get(4,4)
+        return {x = rx, y = ry, z = rz, w = rw}
+    end
+
+    -- Transforms a DIRECTION (w=0 implicitly) -- translation does NOT
+    -- apply, only rotation/scale. Returns a plain {x=,y=,z=} table.
+    func transformVector(x, y, z)
+        var rx = self:get(1,1)*x + self:get(1,2)*y + self:get(1,3)*z
+        var ry = self:get(2,1)*x + self:get(2,2)*y + self:get(2,3)*z
+        var rz = self:get(3,1)*x + self:get(3,2)*y + self:get(3,3)*z
+        return {x = rx, y = ry, z = rz}
+    end
+
+    func transpose()
+        var result = Array(
+            0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0
+        )
+        var row = 1
+        WHILE row <= 4 DO
+            var col = 1
+            WHILE col <= 4 DO
+                result:set((col - 1) * 4 + row, self:get(row, col))
+                col += 1
+            END
+            row += 1
+        END
+        return Mat4(result)
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func m4_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func m4_approx(a, b, tol)
+    var t = tol ?? 0.001
+    return abs(a - b) < t
+end
+
+var M4_PI = 3.14159265358979
+
+func m4_run_tests()
+    PRINT "=== math/matrix4.lpp self-tests ==="
+
+    -- Test 1: identity matrix leaves a point unchanged
+    var id = Mat4.identity()
+    var idResult = id:transformPoint(3.0, -4.0, 5.0)
+    m4_check("identity matrix leaves a point unchanged",
+        m4_approx(idResult.x, 3.0) and m4_approx(idResult.y, -4.0) and m4_approx(idResult.z, 5.0))
+
+    -- Test 2: translation matrix moves a point correctly
+    var t = Mat4.translation(10.0, 20.0, 30.0)
+    var tResult = t:transformPoint(1.0, 2.0, 3.0)
+    m4_check("translation matrix adds the translation offset to a point",
+        m4_approx(tResult.x, 11.0) and m4_approx(tResult.y, 22.0) and m4_approx(tResult.z, 33.0))
+
+    -- Test 3: translation does NOT affect a transformed vector (direction)
+    var tVecResult = t:transformVector(1.0, 2.0, 3.0)
+    m4_check("translation does not affect a transformed direction vector",
+        m4_approx(tVecResult.x, 1.0) and m4_approx(tVecResult.y, 2.0) and m4_approx(tVecResult.z, 3.0))
+
+    -- Test 4: scaling matrix scales each axis independently
+    var s = Mat4.scaling(2.0, 3.0, 4.0)
+    var sResult = s:transformPoint(1.0, 1.0, 1.0)
+    m4_check("scaling matrix scales each axis by its own factor",
+        m4_approx(sResult.x, 2.0) and m4_approx(sResult.y, 3.0) and m4_approx(sResult.z, 4.0))
+
+    -- Test 5: rotationZ by 90 degrees maps +X to +Y
+    var rz90 = Mat4.rotationZ(M4_PI / 2.0)
+    var rzResult = rz90:transformPoint(1.0, 0.0, 0.0)
+    m4_check("rotationZ(90deg) maps +X toward +Y",
+        m4_approx(rzResult.x, 0.0) and m4_approx(rzResult.y, 1.0))
+
+    -- Test 6: rotationY by 90 degrees maps +X to -Z
+    var ry90 = Mat4.rotationY(M4_PI / 2.0)
+    var ryResult = ry90:transformPoint(1.0, 0.0, 0.0)
+    m4_check("rotationY(90deg) maps +X toward -Z",
+        m4_approx(ryResult.x, 0.0) and m4_approx(ryResult.z, -1.0))
+
+    -- Test 7: rotationX by 90 degrees maps +Y to +Z
+    var rx90 = Mat4.rotationX(M4_PI / 2.0)
+    var rxResult = rx90:transformPoint(0.0, 1.0, 0.0)
+    m4_check("rotationX(90deg) maps +Y toward +Z",
+        m4_approx(rxResult.y, 0.0) and m4_approx(rxResult.z, 1.0))
+
+    -- Test 8: multiplying by the identity matrix is a no-op (both directions)
+    var arbitrary = Mat4.translation(5.0, 6.0, 7.0)
+    var afterRightId = arbitrary:multiply(Mat4.identity())
+    var afterLeftId = Mat4.identity():multiply(arbitrary)
+    var checkPoint1 = afterRightId:transformPoint(1.0, 1.0, 1.0)
+    var checkPoint2 = afterLeftId:transformPoint(1.0, 1.0, 1.0)
+    m4_check("M * I produces the same result as M alone",
+        m4_approx(checkPoint1.x, 6.0) and m4_approx(checkPoint1.y, 7.0) and m4_approx(checkPoint1.z, 8.0))
+    m4_check("I * M produces the same result as M alone",
+        m4_approx(checkPoint2.x, 6.0) and m4_approx(checkPoint2.y, 7.0) and m4_approx(checkPoint2.z, 8.0))
+
+    -- Test 9: composed T*S applies scale first, then translation (right-to-left application)
+    var composed = Mat4.translation(100.0, 0.0, 0.0):multiply(Mat4.scaling(2.0, 2.0, 2.0))
+    var composedResult = composed:transformPoint(1.0, 1.0, 1.0)
+    m4_check("T*S scales first, then translates (point (1,1,1) -> scaled to (2,2,2) -> translated to (102,2,2))",
+        m4_approx(composedResult.x, 102.0) and m4_approx(composedResult.y, 2.0) and m4_approx(composedResult.z, 2.0))
+
+    -- Test 10: fromQuaternion with the identity quaternion produces the identity matrix
+    var identityQuat = {x = 0.0, y = 0.0, z = 0.0, w = 1.0}
+    var quatMat = Mat4.fromQuaternion(identityQuat)
+    var quatResult = quatMat:transformPoint(3.0, -2.0, 7.0)
+    m4_check("fromQuaternion(identity) leaves a point unchanged",
+        m4_approx(quatResult.x, 3.0) and m4_approx(quatResult.y, -2.0) and m4_approx(quatResult.z, 7.0))
+
+    -- Test 11: fromQuaternion for a 90-degree Z rotation matches Mat4.rotationZ's result
+    var half = (M4_PI / 2.0) / 2.0
+    var quatZ90 = {x = 0.0, y = 0.0, z = sin(half), w = cos(half)}
+    var quatZMat = Mat4.fromQuaternion(quatZ90)
+    var quatZResult = quatZMat:transformPoint(1.0, 0.0, 0.0)
+    m4_check("fromQuaternion for a 90deg Z rotation matches Mat4.rotationZ's result",
+        m4_approx(quatZResult.x, rzResult.x, 0.01) and m4_approx(quatZResult.y, rzResult.y, 0.01))
+
+    -- Test 12: transpose swaps rows and columns correctly
+    var asym = Mat4(Array(
+        1.0, 2.0, 3.0, 4.0,
+        5.0, 6.0, 7.0, 8.0,
+        9.0, 10.0, 11.0, 12.0,
+        13.0, 14.0, 15.0, 16.0
+    ))
+    var asymT = asym:transpose()
+    m4_check("transpose swaps element (1,2) and (2,1)",
+        asymT:get(2,1) == 2.0 and asymT:get(1,2) == 5.0)
+    m4_check("transpose leaves diagonal elements unchanged",
+        asymT:get(1,1) == 1.0 and asymT:get(4,4) == 16.0)
+
+    -- Test 13: get/set round-trip correctly
+    var mutable = Mat4.identity()
+    mutable:set(2, 3, 42.0)
+    m4_check("set() followed by get() at the same position returns the set value",
+        mutable:get(2, 3) == 42.0)
+    m4_check("set() does not disturb neighboring elements",
+        mutable:get(2, 2) == 1.0 and mutable:get(2, 4) == 0.0)
+
+    -- Test 14: perspective projection maps the near plane to NDC z=-1 after the perspective divide
+    var proj = Mat4.perspective(M4_PI / 2.0, 1.0, 1.0, 100.0)
+    var nearP = proj:transformPoint(0.0, 0.0, -1.0)  -- a point exactly at the near plane
+    var nearNdcZ = nearP.z / nearP.w
+    m4_check("perspective projection maps the near plane to NDC z near -1",
+        m4_approx(nearNdcZ, -1.0, 0.01))
+
+    -- Test 15: perspective projection maps the far plane to NDC z=+1 after the perspective divide
+    var farP = proj:transformPoint(0.0, 0.0, -100.0)
+    var farNdcZ = farP.z / farP.w
+    m4_check("perspective projection maps the far plane to NDC z near +1",
+        m4_approx(farNdcZ, 1.0, 0.01))
+
+    -- Test 16: perspective projection keeps a centered point's NDC x/y near 0
+    var centerP = proj:transformPoint(0.0, 0.0, -50.0)
+    m4_check("perspective projection keeps a point on the view axis centered in NDC x/y",
+        m4_approx(centerP.x / centerP.w, 0.0) and m4_approx(centerP.y / centerP.w, 0.0))
+
+    -- Test 17: orthographic projection maps the near-plane center to NDC z=-1
+    var ortho = Mat4.orthographic(-10.0, 10.0, -10.0, 10.0, 0.1, 100.0)
+    var orthoNear = ortho:transformPoint(0.0, 0.0, -0.1)
+    m4_check("orthographic projection maps the near plane to NDC z=-1",
+        m4_approx(orthoNear.z, -1.0, 0.01))
+
+    -- Test 18: orthographic projection maps the far top-right corner to NDC (1,1,1)
+    var orthoFarCorner = ortho:transformPoint(10.0, 10.0, -100.0)
+    m4_check("orthographic projection maps the far top-right corner to NDC (1,1,1)",
+        m4_approx(orthoFarCorner.x, 1.0, 0.01) and m4_approx(orthoFarCorner.y, 1.0, 0.01) and
+        m4_approx(orthoFarCorner.z, 1.0, 0.01))
+
+    -- Test 19: lookAt places the eye position itself at the view-space origin
+    var eye = {x = 0.0, y = 0.0, z = 5.0}
+    var target = {x = 0.0, y = 0.0, z = 0.0}
+    var up = {x = 0.0, y = 1.0, z = 0.0}
+    var view = Mat4.lookAt(eye, target, up)
+    var eyeInView = view:transformPoint(0.0, 0.0, 5.0)
+    m4_check("lookAt places the eye's own position at the view-space origin",
+        m4_approx(eyeInView.x, 0.0) and m4_approx(eyeInView.y, 0.0) and m4_approx(eyeInView.z, 0.0))
+
+    -- Test 20: lookAt places the target directly in front of the camera, down -Z
+    var targetInView = view:transformPoint(0.0, 0.0, 0.0)
+    m4_check("lookAt places the target point directly down the camera's -Z axis",
+        m4_approx(targetInView.x, 0.0) and m4_approx(targetInView.y, 0.0) and
+        m4_approx(targetInView.z, -5.0))
+
+    PRINT "=== All math/matrix4.lpp tests passed ==="
+end
+
+if __MAIN__ then m4_run_tests() end

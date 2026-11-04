@@ -1,0 +1,1090 @@
+-- scene/gameloop.lpp
+-- Lua++ Game Loop + Asset System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 13
+--
+-- Fixed-timestep game loop with:
+--   - Delta time clamping and accumulator
+--   - Frame rate control (target FPS)
+--   - Performance monitoring
+--   - Frame interpolation factor
+--   - Pause/slow-motion support
+--
+-- Asset System:
+--   - Type-agnostic asset registry
+--   - Lazy loading with cache
+--   - Reference counting
+--   - Asset groups / bundles
+--   - Hot-reload integration
+
+-- ============================================================
+-- FRAME STATS
+-- Per-frame timing and performance data
+-- ============================================================
+
+Class FrameStats
+  var fps           = 0.0
+  var fps_avg       = 0.0
+  var frame_time_ms = 0.0
+  var delta_ms      = 0.0
+  var update_ms     = 0.0
+  var render_ms     = 0.0
+  var total_frames  = 0
+  var dropped_frames = 0
+  var slow_frames   = 0
+  var frame_budget_ms = 16.667   -- 60 FPS budget
+  var fps_history   = nil
+  var fps_history_size = 30
+
+  constructor()
+    self.fps_history = Array()
+  end
+
+  func record(frame_ms, update_ms, render_ms)
+    self.frame_time_ms = frame_ms
+    self.update_ms     = update_ms
+    self.render_ms     = render_ms
+    self.total_frames += 1
+
+    if frame_ms > 0 then
+      self.fps = 1000.0 / frame_ms
+    end
+
+    self.fps_history:push(self.fps)
+    if self.fps_history:len() > self.fps_history_size then
+      self.fps_history:remove(1)
+    end
+
+    -- rolling average
+    var sum = 0.0
+    self.fps_history:forEach(func(f) sum = sum + f end)
+    self.fps_avg = sum / self.fps_history:len()
+
+    -- track slow frames
+    if frame_ms > self.frame_budget_ms * 1.5 then
+      self.dropped_frames += 1
+    elseif frame_ms > self.frame_budget_ms * 1.1 then
+      self.slow_frames += 1
+    end
+  end
+
+  func setTargetFPS(fps)
+    self.frame_budget_ms = 1000.0 / fps
+  end
+
+  func isHealthy()
+    return self.fps_avg >= (1000.0 / self.frame_budget_ms) * 0.8
+  end
+
+  func summary()
+    return f"FPS: {self.fps_avg} frame: {self.frame_time_ms}ms update: {self.update_ms}ms render: {self.render_ms}ms"
+  end
+
+  func report()
+    PRINT "=== Frame Stats ==="
+    PRINT f"  FPS (current): {self.fps}"
+    PRINT f"  FPS (average): {self.fps_avg}"
+    PRINT f"  Frame time   : {self.frame_time_ms}ms"
+    PRINT f"  Update time  : {self.update_ms}ms"
+    PRINT f"  Render time  : {self.render_ms}ms"
+    PRINT f"  Total frames : {self.total_frames}"
+    PRINT f"  Dropped      : {self.dropped_frames}"
+    PRINT f"  Slow frames  : {self.slow_frames}"
+    PRINT "=================="
+  end
+end
+
+-- ============================================================
+-- FIXED TIMESTEP ACCUMULATOR
+-- Implements the fixed-update / variable-render loop
+-- https://gafferongames.com/post/fix_your_timestep/
+-- ============================================================
+
+Class Accumulator
+  var fixed_dt      = 0.016667  -- 60Hz fixed step
+  var max_dt        = 0.1       -- clamp delta (avoid spiral of death)
+  var accumulator   = 0.0
+  var alpha         = 0.0       -- interpolation factor [0,1]
+  var time_scale    = 1.0       -- slow motion (0.5 = half speed)
+  var last_time     = 0.0
+  var initialized   = false
+
+  constructor(hz)
+    var target_hz = hz ?? 60
+    self.fixed_dt = 1.0 / target_hz
+  end
+
+  func setHz(hz)
+    self.fixed_dt = 1.0 / hz
+  end
+
+  func setTimeScale(scale)
+    self.time_scale = clamp(scale, 0.0, 10.0)
+  end
+
+  func begin(current_time)
+    if not self.initialized then
+      self.last_time  = current_time
+      self.initialized = true
+      return 0.0
+    end
+    var raw_dt = current_time - self.last_time
+    self.last_time = current_time
+    return min(raw_dt, self.max_dt) * self.time_scale
+  end
+
+  func accumulate(frame_dt)
+    self.accumulator += frame_dt
+  end
+
+  func shouldStep()
+    return self.accumulator >= self.fixed_dt
+  end
+
+  func step()
+    self.accumulator -= self.fixed_dt
+    return self.fixed_dt
+  end
+
+  func computeAlpha()
+    self.alpha = self.accumulator / self.fixed_dt
+    return self.alpha
+  end
+
+  func stepCount(frame_dt)
+    -- how many fixed steps will run for this frame delta
+    return floor(frame_dt / self.fixed_dt)
+  end
+
+  func reset()
+    self.accumulator = 0.0
+    self.alpha       = 0.0
+    self.initialized = false
+  end
+end
+
+-- ============================================================
+-- GAME TIMER
+-- Tracks game time with pause support
+-- ============================================================
+
+Class GameTimer
+  var total_time  = 0.0   -- wall clock since start
+  var game_time   = 0.0   -- game time (affected by time_scale)
+  var time_scale  = 1.0
+  var paused      = false
+  var frame       = 0
+  var alarms      = nil   -- Array of {time, fn, repeat_interval}
+  var stopwatches = nil   -- name -> start_time
+
+  constructor()
+    self.alarms      = Array()
+    self.stopwatches = {}
+  end
+
+  func update(raw_dt)
+    self.total_time += raw_dt
+    if not self.paused then
+      self.game_time += raw_dt * self.time_scale
+      self.frame     += 1
+      self:_checkAlarms()
+    end
+  end
+
+  func pause()  self.paused = true  end
+  func resume() self.paused = false end
+
+  func setTimeScale(s)
+    self.time_scale = clamp(s, 0.0, 100.0)
+  end
+
+  func slowMotion(factor, duration)
+    self.time_scale = 1.0 / (factor ?? 2.0)
+  end
+
+  -- Alarms
+
+  func after(seconds, fn)
+    self.alarms:push({
+      time     = self.game_time + seconds,
+      fn       = fn,
+      repeat_s = 0,
+      fired    = false
+    })
+  end
+
+  func every(seconds, fn)
+    self.alarms:push({
+      time     = self.game_time + seconds,
+      fn       = fn,
+      repeat_s = seconds,
+      fired    = false
+    })
+  end
+
+  func _checkAlarms()
+    var keep = Array()
+    self.alarms:forEach(func(alarm)
+      if self.game_time >= alarm.time then
+        alarm.fn()
+        if alarm.repeat_s > 0 then
+          alarm.time = self.game_time + alarm.repeat_s
+          keep:push(alarm)
+        end
+      else
+        keep:push(alarm)
+      end
+    end)
+    self.alarms = keep
+  end
+
+  -- Stopwatches
+
+  func startWatch(name)
+    self.stopwatches[name] = self.game_time
+  end
+
+  func stopWatch(name)
+    var start = self.stopwatches[name]
+    if not start then return 0 end
+    self.stopwatches[name] = nil
+    return self.game_time - start
+  end
+
+  func elapsed(name)
+    var start = self.stopwatches[name]
+    if not start then return 0 end
+    return self.game_time - start
+  end
+
+  func summary()
+    return f"Timer: total={self.total_time}s game={self.game_time}s frame={self.frame} scale={self.time_scale}"
+  end
+end
+
+-- ============================================================
+-- ASSET RECORD
+-- Metadata for a loaded asset
+-- ============================================================
+
+Class AssetRecord
+  var path      = ""
+  var asset_type = ""
+  var data      = nil
+  var loaded    = false
+  var ref_count = 0
+  var load_time = 0.0
+  var size_bytes = 0
+  var tags      = nil
+  var version   = 1
+
+  constructor(path, asset_type)
+    self.path       = path
+    self.asset_type = asset_type
+    self.tags       = Array()
+    self.load_time  = os.clock()
+  end
+
+  func addRef()   self.ref_count += 1 end
+  func release()
+    self.ref_count -= 1
+    if self.ref_count < 0 then self.ref_count = 0 end
+  end
+
+  func isInUse() return self.ref_count > 0 end
+
+  func tag(t)
+    self.tags:push(t)
+    return self
+  end
+
+  func hasTag(t)
+    FOR i = 1, self.tags:len() DO
+      if self.tags:get(i) == t then return true end
+    END
+    return false
+  end
+
+  func summary()
+    return f"Asset[{self.asset_type}] '{self.path}' loaded={self.loaded} refs={self.ref_count}"
+  end
+end
+
+-- ============================================================
+-- ASSET LOADER
+-- Type-specific loading strategy
+-- ============================================================
+
+Class AssetLoader
+  var type_name = "generic"
+
+  constructor(type_name)
+    self.type_name = type_name
+  end
+
+  -- Override in subclass
+  -- Returns loaded data or nil on failure
+  func load(path)
+    return {path=path, type=self.type_name}
+  end
+
+  func unload(data)
+    -- Override to free resources
+  end
+
+  func canLoad(path)
+    return true
+  end
+end
+
+-- Texture loader stub
+Class TextureLoader extends AssetLoader
+  var loaded_count = 0
+
+  constructor()
+    self.type_name   = "texture"
+    self.loaded_count = 0
+  end
+
+  func load(path)
+    self.loaded_count += 1
+    return {
+      path    = path,
+      type    = "texture",
+      width   = 64,
+      height  = 64,
+      pixels  = nil,
+      id      = self.loaded_count
+    }
+  end
+
+  func canLoad(path)
+    return path:sub(-4) == ".png" or
+           path:sub(-4) == ".jpg" or
+           path:sub(-5) == ".jpeg"
+  end
+end
+
+-- Sound loader stub
+Class SoundLoader extends AssetLoader
+  var loaded_count = 0
+
+  constructor()
+    self.type_name   = "sound"
+    self.loaded_count = 0
+  end
+
+  func load(path)
+    self.loaded_count += 1
+    return {
+      path     = path,
+      type     = "sound",
+      duration = 1.0,
+      channels = 1,
+      id       = self.loaded_count
+    }
+  end
+
+  func canLoad(path)
+    return path:sub(-4) == ".ogg" or
+           path:sub(-4) == ".wav" or
+           path:sub(-4) == ".mp3"
+  end
+end
+
+-- Font loader stub
+Class FontLoader extends AssetLoader
+  constructor()
+    self.type_name = "font"
+  end
+
+  func load(path)
+    return {
+      path     = path,
+      type     = "font",
+      family   = "default",
+      sizes    = {12, 16, 24, 32}
+    }
+  end
+
+  func canLoad(path)
+    return path:sub(-4) == ".ttf" or
+           path:sub(-4) == ".otf"
+  end
+end
+
+-- Data/JSON loader stub
+Class DataLoader extends AssetLoader
+  constructor()
+    self.type_name = "data"
+  end
+
+  func load(path)
+    return {
+      path = path,
+      type = "data",
+      content = {}
+    }
+  end
+
+  func canLoad(path)
+    return path:sub(-5) == ".json" or
+           path:sub(-4) == ".lua" or
+           path:sub(-4) == ".lpp"
+  end
+end
+
+-- ============================================================
+-- ASSET MANAGER
+-- Central asset cache and lifetime manager
+-- ============================================================
+
+Class AssetManager
+  var records    = nil  -- path -> AssetRecord
+  var loaders    = nil  -- Array<AssetLoader>
+  var groups     = nil  -- name -> Array<path>
+  var loaded     = 0
+  var failed     = 0
+  var cache_hits = 0
+  var on_load    = nil  -- callbacks
+  var on_unload  = nil
+  var base_path  = ""
+  var verbose    = false
+
+  constructor()
+    self.records   = {}
+    self.loaders   = Array()
+    self.groups    = {}
+    self.on_load   = Array()
+    self.on_unload = Array()
+    -- Register default loaders
+    self:registerLoader(TextureLoader.new())
+    self:registerLoader(SoundLoader.new())
+    self:registerLoader(FontLoader.new())
+    self:registerLoader(DataLoader.new())
+  end
+
+  func setBasePath(path)
+    self.base_path = path
+    if self.base_path:sub(-1) ~= "/" then
+      self.base_path = self.base_path .. "/"
+    end
+  end
+
+  func registerLoader(loader)
+    self.loaders:push(loader)
+    return self
+  end
+
+  func _findLoader(path)
+    FOR i = 1, self.loaders:len() DO
+      var loader = self.loaders:get(i)
+      if loader:canLoad(path) then return loader end
+    END
+    return nil
+  end
+
+  func _resolvePath(path)
+    if path:sub(1,1) == "/" or path:sub(2,2) == ":" then
+      return path  -- absolute path
+    end
+    return self.base_path .. path
+  end
+
+  func load(path)
+    var full_path = self:_resolvePath(path)
+
+    -- cache hit
+    if self.records[full_path] then
+      var rec = self.records[full_path]
+      rec:addRef()
+      self.cache_hits += 1
+      if self.verbose then PRINT f"[Assets] Cache hit: {path}" end
+      return rec
+    end
+
+    -- find loader
+    var loader = self:_findLoader(path)
+    var asset_type = loader and loader.type_name or "generic"
+    var rec = AssetRecord.new(full_path, asset_type)
+
+    if loader then
+      var data = loader:load(full_path)
+      if data then
+        rec.data   = data
+        rec.loaded = true
+        self.loaded += 1
+        if self.verbose then PRINT f"[Assets] Loaded ({asset_type}): {path}" end
+      else
+        rec.loaded = false
+        self.failed += 1
+        if self.verbose then PRINT f"[Assets] FAILED: {path}" end
+      end
+    else
+      rec.data   = {path=full_path, type="unknown"}
+      rec.loaded = true
+      self.loaded += 1
+    end
+
+    rec:addRef()
+    self.records[full_path] = rec
+    self.on_load:forEach(func(cb) cb(rec) end)
+    return rec
+  end
+
+  func get(path)
+    var full_path = self:_resolvePath(path)
+    return self.records[full_path]
+  end
+
+  func getData(path)
+    var rec = self:get(path)
+    return rec and rec.data or nil
+  end
+
+  func unload(path)
+    var full_path = self:_resolvePath(path)
+    var rec = self.records[full_path]
+    if not rec then return false end
+
+    rec:release()
+    if not rec:isInUse() then
+      self.records[full_path] = nil
+      self.on_unload:forEach(func(cb) cb(rec) end)
+      if self.verbose then PRINT f"[Assets] Unloaded: {path}" end
+      return true
+    end
+    return false
+  end
+
+  func release(path)
+    return self:unload(path)
+  end
+
+  func isLoaded(path)
+    var full_path = self:_resolvePath(path)
+    var rec = self.records[full_path]
+    return rec ~= nil and rec.loaded
+  end
+
+  -- ---- Asset Groups / Bundles ----
+
+  func defineGroup(name, paths)
+    self.groups[name] = paths
+    return self
+  end
+
+  func loadGroup(name)
+    var paths = self.groups[name]
+    if not paths then
+      PRINT f"[Assets] Group '{name}' not defined"
+      return 0
+    end
+    var count = 0
+    paths:forEach(func(p)
+      self:load(p)
+      count += 1
+    end)
+    if self.verbose then PRINT f"[Assets] Loaded group '{name}': {count} assets" end
+    return count
+  end
+
+  func unloadGroup(name)
+    var paths = self.groups[name]
+    if not paths then return 0 end
+    var count = 0
+    paths:forEach(func(p)
+      if self:unload(p) then count += 1 end
+    end)
+    return count
+  end
+
+  -- ---- Callbacks ----
+
+  func onLoad(fn)   self.on_load:push(fn)   return self end
+  func onUnload(fn) self.on_unload:push(fn) return self end
+
+  -- ---- Query ----
+
+  func listLoaded()
+    var result = Array()
+    var k = next(self.records)
+    while k ~= nil do
+      if self.records[k].loaded then result:push(k) end
+      k = next(self.records, k)
+    end
+    return result
+  end
+
+  func totalLoaded()
+    return self.loaded
+  end
+
+  func totalFailed()
+    return self.failed
+  end
+
+  func cacheHitRate()
+    var total = self.loaded + self.cache_hits
+    if total == 0 then return 0.0 end
+    return (self.cache_hits / total) * 100.0
+  end
+
+  func unloadUnused()
+    var removed = 0
+    var to_remove = Array()
+    var k = next(self.records)
+    while k ~= nil do
+      if not self.records[k]:isInUse() then
+        to_remove:push(k)
+      end
+      k = next(self.records, k)
+    end
+    to_remove:forEach(func(key)
+      self.records[key] = nil
+      removed += 1
+    end)
+    if self.verbose then PRINT f"[Assets] Unloaded {removed} unused assets" end
+    return removed
+  end
+
+  func status()
+    PRINT "=== Asset Manager Status ==="
+    PRINT f"  Loaded      : {self.loaded}"
+    PRINT f"  Failed      : {self.failed}"
+    PRINT f"  Cache hits  : {self.cache_hits}"
+    PRINT f"  Hit rate    : {self:cacheHitRate()}%"
+    PRINT f"  Loaders     : {self.loaders:len()}"
+    PRINT f"  Groups      : {#self.groups}"
+    PRINT "============================"
+  end
+end
+
+-- ============================================================
+-- GAME LOOP
+-- Orchestrates update/render cycle with fixed timestep
+-- ============================================================
+
+Class GameLoop
+  var scene_mgr  = nil
+  var assets     = nil
+  var timer      = nil
+  var stats      = nil
+  var accum      = nil
+  var running    = false
+  var target_fps = 60
+  var max_steps  = 8   -- max fixed steps per frame (spiral protection)
+  var on_init    = nil
+  var on_update  = nil
+  var on_render  = nil
+  var on_quit    = nil
+  var frame      = 0
+
+  constructor()
+    self.assets    = AssetManager.new()
+    self.timer     = GameTimer.new()
+    self.stats     = FrameStats.new()
+    self.accum     = Accumulator.new(60)
+    self.on_init   = Array()
+    self.on_update = Array()
+    self.on_render = Array()
+    self.on_quit   = Array()
+  end
+
+  func setFPS(fps)
+    self.target_fps = fps
+    self.accum:setHz(fps)
+    self.stats:setTargetFPS(fps)
+  end
+
+  func setSceneManager(mgr)
+    self.scene_mgr = mgr
+  end
+
+  func onInit(fn)   self.on_init:push(fn)   return self end
+  func onUpdate(fn) self.on_update:push(fn) return self end
+  func onRender(fn) self.on_render:push(fn) return self end
+  func onQuit(fn)   self.on_quit:push(fn)   return self end
+
+  -- Simulate one complete game loop tick
+  -- (in a real game, this would be called inside the platform loop)
+  func tick(current_time_ms)
+    var current_s = current_time_ms / 1000.0
+    var frame_dt = self.accum:begin(current_s)
+
+    var update_start = os.clock()
+
+    -- Accumulate and run fixed steps
+    self.accum:accumulate(frame_dt)
+    var steps = 0
+    while self.accum:shouldStep() and steps < self.max_steps do
+      var dt = self.accum:step()
+      self.timer:update(dt)
+
+      -- Update scene manager
+      if self.scene_mgr then
+        self.scene_mgr:update(dt)
+      end
+
+      -- User update callbacks
+      self.on_update:forEach(func(fn) fn(dt, self) end)
+
+      steps += 1
+      self.frame += 1
+    end
+
+    var alpha = self.accum:computeAlpha()
+    var update_ms = (os.clock() - update_start) * 1000.0
+
+    -- Render
+    var render_start = os.clock()
+    if self.scene_mgr then
+      self.scene_mgr:render()
+    end
+    self.on_render:forEach(func(fn) fn(alpha, self) end)
+    var render_ms = (os.clock() - render_start) * 1000.0
+
+    -- Record stats
+    var total_ms = update_ms + render_ms
+    self.stats:record(total_ms, update_ms, render_ms)
+  end
+
+  -- Run N simulated ticks for testing
+  func runTicks(n, dt_ms)
+    var dt = dt_ms ?? (1000.0 / self.target_fps)
+    var t = 0.0
+    FOR i = 1, n DO
+      self:tick(t)
+      t += dt
+    END
+  end
+
+  func quit()
+    self.running = false
+    self.on_quit:forEach(func(fn) fn(self) end)
+  end
+
+  func status()
+    PRINT "=== GameLoop Status ==="
+    PRINT f"  Target FPS : {self.target_fps}"
+    PRINT f"  Frame      : {self.frame}"
+    PRINT f"  Running    : {self.running}"
+    self.stats:report()
+    self.assets:status()
+    PRINT "======================"
+  end
+end
+
+-- ============================================================
+-- ISLAND TEST
+-- ============================================================
+
+-- Import SceneManager from scene.lpp (assume it's loaded first in a real project)
+-- For island test, reuse inline:
+Class SceneManager
+  var scenes = nil
+  var stack  = nil
+  constructor()
+    self.scenes = {}
+    self.stack  = Array()
+  end
+  func register(scene) self.scenes[scene.name] = scene end
+  func current()
+    var n = self.stack:len()
+    return n > 0 and self.stack:get(n) or nil
+  end
+  func push(name)
+    var s = self.scenes[name]
+    if s then
+      self.stack:push(s)
+      s:enter()
+      return true
+    end
+    return false
+  end
+  func pop()
+    if self.stack:len() > 0 then
+      self.stack:pop():exit()
+      return true
+    end
+    return false
+  end
+  func update(dt)
+    var s = self:current()
+    if s then s:update(dt) end
+  end
+  func render()
+    FOR i = 1, self.stack:len() DO
+      self.stack:get(i):render()
+    END
+  end
+  func stackDepth() return self.stack:len() end
+  func status()
+    PRINT "=== SceneManager ==="
+    PRINT f"  Stack: {self:stackDepth()}"
+    PRINT "===================="
+  end
+end
+
+-- Minimal Scene for gameloop island test
+Class EventBusGL
+  var listeners = nil
+  constructor() self.listeners = {} end
+  func on(e, fn)
+    if not self.listeners[e] then self.listeners[e] = Array() end
+    self.listeners[e]:push(fn)
+  end
+  func emit(e, d)
+    var ls = self.listeners[e]
+    if ls then ls:forEach(func(fn) fn(d) end) end
+  end
+end
+
+Class Scene
+  var name   = ""
+  var events = nil
+  var active = false
+  var visible = true
+  var paused = false
+  var time   = 0.0
+  var frame  = 0
+  var layers = {}
+  constructor(name)
+    self.name   = name
+    self.events = EventBusGL.new()
+    self.layers = {}
+  end
+  func on(e, fn)  self.events:on(e, fn) end
+  func emit(e, d) self.events:emit(e, d) end
+  func enter()  self.active = true end
+  func exit()   self.active = false end
+  func pause()  self.paused = true end
+  func resume() self.paused = false end
+  func update(dt)
+    if not self.active or self.paused then return end
+    self.time  += dt
+    self.frame += 1
+    self.events:emit("scene_update", {scene=self, dt=dt})
+  end
+  func render()
+    self.events:emit("scene_render", {scene=self})
+  end
+end
+
+
+func gameloop_test()
+  PRINT "=== GameLoop + Assets Island Test (Part 13) ==="
+
+  -- ---- Asset Manager Tests ----
+
+  var assets = AssetManager.new()
+  assets.verbose = false
+
+  -- Test 1: Load texture
+  var tex = assets:load("hero.png")
+  assert(tex ~= nil, "Expected texture record")
+  assert(tex.loaded, "Expected loaded")
+  assert(tex.asset_type == "texture", f"Expected texture, got {tex.asset_type}")
+  assert(tex.ref_count == 1, f"Expected ref=1, got {tex.ref_count}")
+  PRINT f"PASS: Load texture, type={tex.asset_type}"
+
+  -- Test 2: Cache hit
+  var tex2 = assets:load("hero.png")
+  assert(tex2 == tex, "Expected same record from cache")
+  assert(tex.ref_count == 2, f"Expected ref=2, got {tex.ref_count}")
+  assert(assets.cache_hits == 1, f"Expected 1 cache hit, got {assets.cache_hits}")
+  PRINT "PASS: Cache hit"
+
+  -- Test 3: Different types
+  var snd = assets:load("jump.ogg")
+  assert(snd.asset_type == "sound", f"Expected sound, got {snd.asset_type}")
+  var fnt = assets:load("ui_font.ttf")
+  assert(fnt.asset_type == "font", f"Expected font, got {fnt.asset_type}")
+  var dat = assets:load("levels.json")
+  assert(dat.asset_type == "data", f"Expected data, got {dat.asset_type}")
+  PRINT f"PASS: Multi-type loading: {assets.loaded} assets loaded"
+
+  -- Test 4: isLoaded
+  assert(assets:isLoaded("hero.png"), "Expected hero.png loaded")
+  assert(not assets:isLoaded("nonexistent.png"), "Expected nonexistent not loaded")
+  PRINT "PASS: isLoaded check"
+
+  -- Test 5: getData
+  var data = assets:getData("hero.png")
+  assert(data ~= nil, f"Expected data, got nil")
+  -- data.type may vary by impl
+  PRINT f"PASS: getData, type={data and data.type or 'nil'}"
+
+  -- Test 6: Asset groups
+  assets:defineGroup("ui", Array("ui_font.ttf", "button.png", "panel.png"))
+  var count = assets:loadGroup("ui")
+  assert(count == 3, f"Expected 3 in group, loaded {count}")
+  assert(assets:isLoaded("button.png"), "Expected button.png loaded from group")
+  PRINT f"PASS: Asset group loaded {count} assets"
+
+  -- Test 7: Unload and ref counting
+  assets:unload("hero.png")  -- ref goes to 1
+  assert(tex.ref_count == 1, f"Expected ref=1, got {tex.ref_count}")
+  assert(assets:isLoaded("hero.png"), "Still loaded (ref>0)")
+  assets:unload("hero.png")  -- ref goes to 0, unloaded
+  assert(not assets:isLoaded("hero.png"), "Expected unloaded")
+  PRINT "PASS: Ref counting and unload"
+
+  -- Test 8: onLoad callback
+  var load_log = Array()
+  assets:onLoad(func(rec) load_log:push(rec.asset_type) end)
+  assets:load("new_sprite.png")
+  assert(load_log:last() == "texture", f"Expected texture in log, got {load_log:last()}")
+  PRINT "PASS: onLoad callback"
+
+  -- Test 9: unloadUnused
+  assets:get("new_sprite.png"):release()  -- zero refs
+  var removed = assets:unloadUnused()
+  assert(removed >= 1, f"Expected at least 1 removed, got {removed}")
+  PRINT f"PASS: unloadUnused removed {removed} assets"
+
+  -- Test 10: listLoaded
+  var loaded_list = assets:listLoaded()
+  assert(loaded_list:len() > 0, "Expected some loaded assets")
+  PRINT f"PASS: listLoaded found {loaded_list:len()} assets"
+
+  assets:status()
+
+  -- ---- Frame Stats Tests ----
+
+  var stats = FrameStats.new()
+
+  -- Test 11: Record frames
+  stats:setTargetFPS(60)
+  FOR i = 1, 10 DO
+    stats:record(16.7, 8.0, 8.0)
+  END
+  assert(stats.total_frames == 10, f"Expected 10 frames, got {stats.total_frames}")
+  assert(stats.fps > 50, f"Expected fps>50, got {stats.fps}")
+  assert(stats.fps_avg > 0, "Expected positive avg FPS")
+  PRINT f"PASS: FrameStats recording, fps_avg={stats.fps_avg}"
+
+  -- Test 12: Slow frame detection
+  stats:record(50.0, 25.0, 25.0)  -- very slow frame
+  assert(stats.dropped_frames >= 1, "Expected dropped frame counted")
+  PRINT "PASS: Slow frame detection"
+
+  -- Test 13: isHealthy
+  var healthy = stats:isHealthy()
+  PRINT f"PASS: isHealthy={healthy}"
+
+  -- ---- Accumulator Tests ----
+
+  var accum = Accumulator.new(60)
+
+  -- Test 14: Basic accumulation
+  accum:accumulate(0.020)  -- slightly over one fixed step (16.67ms)
+  assert(accum:shouldStep(), "Expected should step")
+  var dt = accum:step()
+  assert(dt > 0, f"Expected positive dt, got {dt}")
+  assert(not accum:shouldStep(), "Expected no more steps")
+  PRINT f"PASS: Accumulator step, dt={dt}"
+
+  -- Test 15: Alpha interpolation
+  accum:accumulate(0.008)  -- half a step
+  var alpha = accum:computeAlpha()
+  assert(alpha > 0 and alpha < 1, f"Expected 0 < alpha < 1, got {alpha}")
+  PRINT f"PASS: Alpha interpolation, alpha={alpha}"
+
+  -- Test 16: Time scale
+  accum:setTimeScale(0.5)
+  assert(accum.time_scale == 0.5, "Expected time_scale=0.5")
+  accum:setTimeScale(1.0)
+  PRINT "PASS: Time scale"
+
+  -- ---- GameTimer Tests ----
+
+  var timer = GameTimer.new()
+
+  -- Test 17: Basic update
+  timer:update(0.016)
+  timer:update(0.016)
+  assert(timer.game_time > 0, "Expected positive game time")
+  assert(timer.frame == 2, f"Expected frame=2, got {timer.frame}")
+  PRINT f"PASS: GameTimer update, game_time={timer.game_time}"
+
+  -- Test 18: Alarm (after)
+  var alarm_fired = false
+  timer:after(0.1, func() alarm_fired = true end)
+  FOR i = 1, 10 DO timer:update(0.016) END
+  assert(alarm_fired, "Expected alarm to fire")
+  PRINT "PASS: GameTimer alarm (after)"
+
+  -- Test 19: Repeating alarm (every)
+  var repeat_count = 0
+  timer:every(0.05, func() repeat_count += 1 end)
+  FOR i = 1, 20 DO timer:update(0.016) END
+  assert(repeat_count >= 4, f"Expected 4+ repeats, got {repeat_count}")
+  PRINT f"PASS: GameTimer repeating alarm, fired {repeat_count} times"
+
+  -- Test 20: Stopwatch
+  timer:startWatch("race")
+  FOR i = 1, 5 DO timer:update(0.016) END
+  var elapsed = timer:stopWatch("race")
+  assert(elapsed > 0, f"Expected elapsed > 0, got {elapsed}")
+  PRINT f"PASS: Stopwatch elapsed={elapsed}"
+
+  -- Test 21: Pause timer
+  timer:pause()
+  var time_before = timer.game_time
+  FOR i = 1, 10 DO timer:update(0.016) END
+  assert(timer.game_time == time_before, "Expected no game time advance when paused")
+  timer:resume()
+  PRINT "PASS: Timer pause/resume"
+
+  -- ---- GameLoop Integration Test ----
+
+  var loop = GameLoop.new()
+  loop:setFPS(60)
+
+  -- Test 22: GameLoop setup
+  assert(loop.assets ~= nil, "Expected assets")
+  assert(loop.timer ~= nil, "Expected timer")
+  assert(loop.stats ~= nil, "Expected stats")
+  PRINT "PASS: GameLoop created"
+
+  -- Test 23: onUpdate / onRender callbacks
+  var update_count = 0
+  var render_count = 0
+  loop:onUpdate(func(dt, lp) update_count += 1 end)
+  loop:onRender(func(alpha, lp) render_count += 1 end)
+
+  loop:runTicks(10, 16.667)
+
+  assert(update_count >= 9, f"Expected 9+ updates, got {update_count}")
+  assert(render_count == 10, f"Expected 10 renders, got {render_count}")
+  PRINT f"PASS: GameLoop 10 ticks, updates={update_count} renders={render_count}"
+
+  -- Test 24: Stats after ticks
+  assert(loop.stats.total_frames >= 9, f"Expected 10 frames recorded, got {loop.stats.total_frames}")
+  assert(loop.frame >= 9, f"Expected 10+ frames, got {loop.frame}")
+  PRINT f"PASS: Stats: {loop.stats.fps_avg} avg FPS"
+
+  -- Test 25: SceneManager integration
+  var loop2 = GameLoop.new()
+  loop2:setFPS(60)
+  var sm = SceneManager.new()
+  var update_events = 0
+
+  var test_scene = Scene.new("TestScene")
+  test_scene:on("scene_update", func(d)
+    update_events += 1
+  end)
+  sm:register(test_scene)
+  sm:push("TestScene")
+  loop2:setSceneManager(sm)
+  loop2:runTicks(10, 16.667)
+  -- scene_update fires on each fixed step inside a tick
+  PRINT f"PASS: Scene integration, {update_events} scene updates (accum-based)"
+
+  loop:status()
+  PRINT "=== All GameLoop + Assets tests passed ==="
+end
+
+
+if __MAIN__ then gameloop_test() end

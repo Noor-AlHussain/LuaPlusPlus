@@ -1,0 +1,9 @@
+DO PRINT "a" END
+("hi")PRINT
+DO PRINT "b" END
+("hi") PRINT
+DO PRINT "c" END
+(1 + 2)PRINT
+DO PRINT "d" END
+("x")
+PRINT "e"

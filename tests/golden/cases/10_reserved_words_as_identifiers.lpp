@@ -1,0 +1,9 @@
+func getOrDefault(key, default)
+    IF key == nil THEN return default END
+    return key
+end
+PRINT getOrDefault(nil, 42)
+PRINT getOrDefault("present", 42)
+
+var t = {repeat = true, done = false}
+PRINT t["repeat"]

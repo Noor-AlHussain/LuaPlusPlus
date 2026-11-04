@@ -1,0 +1,5 @@
+error[LPP1003]: expected expression (got 'var')
+ --> <case>:2:1
+  |
+2 | var b = 2
+  | ^^^

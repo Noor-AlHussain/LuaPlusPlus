@@ -1,0 +1,442 @@
+-- Lua++ Graphics Renderer Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+--
+-- Part 08 -- graphics/renderer.lpp
+--
+-- Full 2D/3D graphics system for games:
+-- Renderer, Sprite, Camera, Animation,
+-- Tilemap, Particle, UI, Shader
+
+-- ============================================================
+-- BLEND MODE
+-- ============================================================
+
+Class BlendMode
+    static var NONE    = "none"
+    static var ALPHA   = "alpha"
+    static var ADDITIVE = "additive"
+    static var MULTIPLY = "multiply"
+    static var SCREEN   = "screen"
+end
+
+-- ============================================================
+-- TEXTURE -- GPU texture handle
+-- ============================================================
+
+Class Texture
+    var id       = 0
+    var path     = ""
+    var width    = 0
+    var height   = 0
+    var loaded   = false
+    var filter   = "linear"   -- linear | nearest
+    var wrap     = "clamp"    -- clamp | repeat | mirror
+
+    func init(texPath)
+        self.path   = texPath ?? ""
+        self.loaded = false
+        self.id     = 0
+    end
+
+    func load()
+        -- via FFI: OpenGL / SDL_image
+        self.loaded = true
+        return self
+    end
+
+    func unload()
+        self.loaded = false
+        self.id     = 0
+        return self
+    end
+
+    func setFilter(f)
+        self.filter = f
+        return self
+    end
+
+    func setWrap(w)
+        self.wrap = w
+        return self
+    end
+
+    func getAspect()
+        IF self.height == 0 THEN return 1 END
+        return self.width / self.height
+    end
+
+    func isLoaded()  return self.loaded end
+
+    func toString()
+        return f"Texture[{self.path}] {self.width}x{self.height}"
+    end
+end
+
+-- ============================================================
+-- TEXTURE REGION -- sub-region of a texture (for atlases)
+-- ============================================================
+
+Class TextureRegion
+    var texture = nil
+    var u       = 0     -- UV coordinates (0-1)
+    var v       = 0
+    var u2      = 1
+    var v2      = 1
+    var pixelX  = 0     -- pixel coordinates
+    var pixelY  = 0
+    var pixelW  = 0
+    var pixelH  = 0
+    var flipX   = false
+    var flipY   = false
+
+    func init(tex, px, py, pw, ph)
+        self.texture = tex
+        self.pixelX  = px ?? 0
+        self.pixelY  = py ?? 0
+        self.pixelW  = pw ?? (tex != nil ? tex.width  : 0)
+        self.pixelH  = ph ?? (tex != nil ? tex.height : 0)
+        IF tex != nil and tex.width > 0 and tex.height > 0 THEN
+            self.u  = self.pixelX / tex.width
+            self.v  = self.pixelY / tex.height
+            self.u2 = (self.pixelX + self.pixelW) / tex.width
+            self.v2 = (self.pixelY + self.pixelH) / tex.height
+        END
+    end
+
+    func getWidth()  return self.pixelW end
+    func getHeight() return self.pixelH end
+
+    func flip(fx, fy)
+        self.flipX = fx ?? not self.flipX
+        self.flipY = fy ?? not self.flipY
+        return self
+    end
+
+    func split(cols, rows)
+        var frames = ArrayList()
+        var fw     = self.pixelW / cols
+        var fh     = self.pixelH / rows
+        FOR row = 0, rows - 1 DO
+            FOR col = 0, cols - 1 DO
+                var region = TextureRegion()
+                region.init(self.texture,
+                    self.pixelX + col * fw,
+                    self.pixelY + row * fh,
+                    fw, fh)
+                frames.push(region)
+            END
+        END
+        return frames
+    end
+
+    func toString()
+        return f"Region({self.pixelX},{self.pixelY} {self.pixelW}x{self.pixelH})"
+    end
+end
+
+-- ============================================================
+-- DRAW COMMAND -- batched draw call
+-- ============================================================
+
+Class DrawCommand
+    var type      = "sprite"   -- sprite | rect | line | circle | text
+    var texture   = nil
+    var region    = nil
+    var x         = 0
+    var y         = 0
+    var width     = 0
+    var height    = 0
+    var rotation  = 0
+    var scaleX    = 1
+    var scaleY    = 1
+    var originX   = 0.5
+    var originY   = 0.5
+    var color     = nil
+    var blend     = "alpha"
+    var depth     = 0
+    var shader    = nil
+    var text      = ""
+    var font      = nil
+    var fontSize  = 16
+    var r2        = 0        -- for circle end point / line end
+    var x2        = 0
+    var y2        = 0
+end
+
+-- ============================================================
+-- SPRITE BATCH -- groups draw calls for efficiency
+-- ============================================================
+
+Class SpriteBatch
+    var commands  = nil
+    var maxSize   = 1000
+    var count     = 0
+    var texture   = nil     -- current bound texture
+    var blendMode = "alpha"
+    var shader    = nil
+    var dirty     = false
+
+    func init(maxCmds)
+        self.commands = ArrayList()
+        self.commands.init()
+        self.maxSize  = maxCmds ?? 1000
+        self.count    = 0
+    end
+
+    func begin()
+        self.commands.clear()
+        self.count = 0
+        self.dirty = false
+    end
+
+    func addSprite(tex, x, y, w, h, rot, r, g, b, a)
+        IF self.count >= self.maxSize THEN self.flush() END
+        var cmd      = DrawCommand()
+        cmd.type     = "sprite"
+        cmd.texture  = tex
+        cmd.x        = x    cmd.y      = y
+        cmd.width    = w    cmd.height  = h
+        cmd.rotation = rot  ?? 0
+        var col      = Color()
+        col.r = r ?? 1  col.g = g ?? 1  col.b = b ?? 1  col.a = a ?? 1
+        cmd.color    = col
+        cmd.blend    = self.blendMode
+        self.commands.push(cmd)
+        self.count  += 1
+        self.dirty   = true
+        return self
+    end
+
+    func addRect(x, y, w, h, r, g, b, a, filled)
+        var cmd      = DrawCommand()
+        cmd.type     = IF filled THEN "rect_filled" ELSE "rect" END
+        cmd.x        = x  cmd.y      = y
+        cmd.width    = w  cmd.height  = h
+        var col      = Color()
+        col.r = r ?? 1  col.g = g ?? 1  col.b = b ?? 1  col.a = a ?? 1
+        cmd.color    = col
+        self.commands.push(cmd)
+        self.count  += 1
+        return self
+    end
+
+    func addLine(x1, y1, x2, y2, r, g, b, a)
+        var cmd   = DrawCommand()
+        cmd.type  = "line"
+        cmd.x     = x1  cmd.y   = y1
+        cmd.x2    = x2  cmd.y2  = y2
+        var col   = Color()
+        col.r = r ?? 1  col.g = g ?? 1  col.b = b ?? 1  col.a = a ?? 1
+        cmd.color = col
+        self.commands.push(cmd)
+        self.count += 1
+        return self
+    end
+
+    func addCircle(cx, cy, radius, r, g, b, a, filled)
+        var cmd     = DrawCommand()
+        cmd.type    = IF filled THEN "circle_filled" ELSE "circle" END
+        cmd.x       = cx  cmd.y  = cy
+        cmd.r2      = radius
+        var col     = Color()
+        col.r = r ?? 1  col.g = g ?? 1  col.b = b ?? 1  col.a = a ?? 1
+        cmd.color   = col
+        self.commands.push(cmd)
+        self.count += 1
+        return self
+    end
+
+    func addText(text, x, y, fontSize, r, g, b, a)
+        var cmd      = DrawCommand()
+        cmd.type     = "text"
+        cmd.text     = text
+        cmd.x        = x    cmd.y       = y
+        cmd.fontSize = fontSize ?? 16
+        var col      = Color()
+        col.r = r ?? 1  col.g = g ?? 1  col.b = b ?? 1  col.a = a ?? 1
+        cmd.color    = col
+        self.commands.push(cmd)
+        self.count  += 1
+        return self
+    end
+
+    func flush()
+        -- submit commands to GPU via FFI
+        self.count = 0
+        self.commands.clear()
+        self.dirty = false
+        return self
+    end
+
+    func finish()
+        IF self.dirty THEN self.flush() END
+    end
+
+    func setBlendMode(mode)   self.blendMode = mode    return self end
+    func setShader(shader)    self.shader    = shader  return self end
+    func commandCount()       return self.count end
+
+    func toString()
+        return f"SpriteBatch[{self.count}/{self.maxSize}]"
+    end
+end
+
+-- ============================================================
+-- CAMERA 2D
+-- ============================================================
+
+Class Camera2D
+    var x           = 0
+    var y           = 0
+    var zoom        = 1.0
+    var rotation    = 0
+    var viewWidth   = 800
+    var viewHeight  = 600
+    var targetX     = nil
+    var targetY     = nil
+    var followSpeed = 5.0
+    var deadZoneX   = 0
+    var deadZoneY   = 0
+    var minX        = nil
+    var minY        = nil
+    var maxX        = nil
+    var maxY        = nil
+    var shakeX      = 0
+    var shakeY      = 0
+    var shakeTimer  = 0
+    var shakeMag    = 0
+
+    func init(vw, vh)
+        self.viewWidth  = vw ?? 800
+        self.viewHeight = vh ?? 600
+        self.x          = 0
+        self.y          = 0
+        self.zoom       = 1.0
+    end
+
+    func follow(tx, ty)
+        self.targetX = tx
+        self.targetY = ty
+    end
+
+    func update(dt)
+        -- camera shake
+        IF self.shakeTimer > 0 THEN
+            self.shakeTimer = self.shakeTimer - dt
+            self.shakeX     = (random() * 2 - 1) * self.shakeMag
+            self.shakeY     = (random() * 2 - 1) * self.shakeMag
+            IF self.shakeTimer <= 0 THEN
+                self.shakeX = 0
+                self.shakeY = 0
+            END
+        END
+
+        -- follow target with lerp
+        IF self.targetX != nil THEN
+            var destX = self.targetX - self.viewWidth  / 2
+            var destY = self.targetY - self.viewHeight / 2
+            -- dead zone check
+            var dx = destX - self.x
+            var dy = destY - self.y
+            IF abs(dx) > self.deadZoneX THEN
+                self.x = self.x + dx * self.followSpeed * dt
+            END
+            IF abs(dy) > self.deadZoneY THEN
+                self.y = self.y + dy * self.followSpeed * dt
+            END
+        END
+
+        -- clamp to world bounds
+        IF self.minX != nil THEN
+            IF self.x < self.minX THEN self.x = self.minX END
+        END
+        IF self.minY != nil THEN
+            IF self.y < self.minY THEN self.y = self.minY END
+        END
+        IF self.maxX != nil THEN
+            var maxCamX = self.maxX - self.viewWidth / self.zoom
+            IF self.x > maxCamX THEN self.x = maxCamX END
+        END
+        IF self.maxY != nil THEN
+            var maxCamY = self.maxY - self.viewHeight / self.zoom
+            IF self.y > maxCamY THEN self.y = maxCamY END
+        END
+    end
+
+    func shake(magnitude, duration)
+        self.shakeMag   = magnitude
+        self.shakeTimer = duration
+    end
+
+    func worldToScreen(wx, wy)
+        var pt = Vec2()
+        pt.x = (wx - self.x - self.shakeX) * self.zoom
+        pt.y = (wy - self.y - self.shakeY) * self.zoom
+        return pt
+    end
+
+    func screenToWorld(sx, sy)
+        var pt = Vec2()
+        pt.x = sx / self.zoom + self.x + self.shakeX
+        pt.y = sy / self.zoom + self.y + self.shakeY
+        return pt
+    end
+
+    func isVisible(wx, wy, margin)
+        var m  = margin ?? 0
+        var sx = (wx - self.x) * self.zoom
+        var sy = (wy - self.y) * self.zoom
+        return sx >= -m and sx <= self.viewWidth  + m and
+               sy >= -m and sy <= self.viewHeight + m
+    end
+
+    func getViewRect()
+        var r = Rect()
+        r.x      = self.x + self.shakeX
+        r.y      = self.y + self.shakeY
+        r.width  = self.viewWidth  / self.zoom
+        r.height = self.viewHeight / self.zoom
+        return r
+    end
+
+    func setZoom(z)
+        self.zoom = MathUtils.clamp(z, 0.1, 10)
+        return self
+    end
+
+    func zoomIn(amount)
+        self.zoom = MathUtils.clamp(self.zoom + amount, 0.1, 10)
+        return self
+    end
+
+    func zoomOut(amount)
+        self.zoom = MathUtils.clamp(self.zoom - amount, 0.1, 10)
+        return self
+    end
+
+    func setBounds(bx, by, bw, bh)
+        self.minX = bx
+        self.minY = by
+        self.maxX = bx + bw
+        self.maxY = by + bh
+        return self
+    end
+
+    func setDeadZone(dx, dy)
+        self.deadZoneX = dx
+        self.deadZoneY = dy
+        return self
+    end
+
+    func moveTo(nx, ny)
+        self.x       = nx - self.viewWidth  / 2
+        self.y       = ny - self.viewHeight / 2
+        self.targetX = nil
+        self.targetY = nil
+        return self
+    end
+
+    func toString()
+        return f"Camera2D({self.x},{self.y} zoom={self.zoom})"
+    end
+end

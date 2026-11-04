@@ -1,0 +1,6 @@
+func f(v) return v end
+func g(v) return v * 10 end
+var hot = true
+var cold = false
+PRINT hot ? f(1) : g(2)
+PRINT cold ? f(1) : g(2)

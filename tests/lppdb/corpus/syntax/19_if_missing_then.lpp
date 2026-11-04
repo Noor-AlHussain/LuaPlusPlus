@@ -1,0 +1,4 @@
+-- expect: LPP1001 line=2-3
+if x
+  PRINT(1)
+end

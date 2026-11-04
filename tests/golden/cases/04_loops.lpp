@@ -1,0 +1,13 @@
+var sum = 0
+FOR i = 1, 10 DO
+    sum = sum + i
+END
+PRINT sum
+
+var n = 5
+var fact = 1
+WHILE n > 0 DO
+    fact = fact * n
+    n = n - 1
+END
+PRINT fact

@@ -1,0 +1,379 @@
+-- input/input.lpp
+-- Lua++ Input System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 14
+
+Class KeyCode
+  var UP="up"; var DOWN="down"; var LEFT="left"; var RIGHT="right"
+  var SPACE="space"; var ENTER="return"; var ESCAPE="escape"; var TAB="tab"
+  var SHIFT="lshift"; var CTRL="lctrl"; var ALT="lalt"; var BACKSPACE="backspace"
+  var F1="f1"; var F2="f2"; var F3="f3"; var F4="f4"; var F5="f5"
+  var A="a"; var B="b"; var C="c"; var D="d"; var E="e"; var F="f"
+  var G="g"; var H="h"; var I="i"; var J="j"; var K="k"; var L="l"
+  var M="m"; var N="n"; var O="o"; var P="p"; var Q="q"; var R="r"
+  var S="s"; var T="t"; var U="u"; var V="v"; var W="w"; var X="x"
+  var Y="y"; var Z="z"
+  var MOUSE_LEFT="mouse1"; var MOUSE_RIGHT="mouse2"; var MOUSE_MIDDLE="mouse3"
+  var GP_A="gp_a"; var GP_B="gp_b"; var GP_X="gp_x"; var GP_Y="gp_y"
+  var GP_LB="gp_lb"; var GP_RB="gp_rb"; var GP_START="gp_start"
+  var GP_UP="gp_up"; var GP_DOWN="gp_down"; var GP_LEFT="gp_left"; var GP_RIGHT="gp_right"
+end
+
+Class InputState
+  var current=nil; var previous=nil; var just_on=nil; var just_off=nil; var hold_time=nil
+  constructor()
+    self.current={}; self.previous={}; self.just_on={}; self.just_off={}; self.hold_time={}
+  end
+  func beginFrame()
+    self.just_on={}; self.just_off={}; self.previous={}
+    local k = next(self.current)
+    while k ~= nil do
+      self.previous[k] = self.current[k]
+      k = next(self.current, k)
+    end
+  end
+  func endFrame(dt)
+    local k = next(self.current)
+    while k ~= nil do
+      if self.current[k] then
+        self.hold_time[k] = (self.hold_time[k] or 0) + dt
+      else
+        self.hold_time[k] = 0
+      end
+      k = next(self.current, k)
+    end
+  end
+  func press(key)
+    self.current[key] = true
+    self.just_on[key] = not (self.previous[key] or false)
+    self.just_off[key] = false
+  end
+  func release(key)
+    self.current[key] = false
+    self.just_off[key] = self.previous[key] or false
+    self.just_on[key] = false
+    self.hold_time[key] = 0
+  end
+  func isDown(key)      return self.current[key] == true end
+  func isUp(key)        return not (self.current[key] == true) end
+  func wasPressed(key)  return self.just_on[key] == true end
+  func wasReleased(key) return self.just_off[key] == true end
+  func holdTime(key)    return self.hold_time[key] or 0.0 end
+  func isHeld(key, secs) return self:isDown(key) and (self:holdTime(key) >= (secs or 0.5)) end
+  func axis1D(neg_key, pos_key)
+    var v=0
+    if self:isDown(neg_key) then v -= 1 end
+    if self:isDown(pos_key) then v += 1 end
+    return v
+  end
+  func anyDown(keys)
+    FOR i = 1, keys:len() DO if self:isDown(keys:get(i)) then return true end END
+    return false
+  end
+  func anyPressed(keys)
+    FOR i = 1, keys:len() DO if self:wasPressed(keys:get(i)) then return true end END
+    return false
+  end
+  func clear()
+    self.current={}; self.previous={}; self.just_on={}; self.just_off={}; self.hold_time={}
+  end
+end
+
+Class ActionBinding
+  var name=""; var keys=nil; var deadzone=0.2
+  var on_press=nil; var on_release=nil; var on_hold=nil; var hold_delay=0.5
+  constructor(name)
+    self.name=name; self.keys=Array()
+  end
+  func bind(key) self.keys:push(key); return self end
+  func unbindAll() self.keys:clear(); return self end
+  func onPress(fn)   self.on_press   = fn; return self end
+  func onRelease(fn) self.on_release = fn; return self end
+  func onHold(fn, delay) self.on_hold=fn; self.hold_delay=delay or 0.5; return self end
+  func isDown(state)
+    FOR i=1,self.keys:len() DO if state:isDown(self.keys:get(i)) then return true end END
+    return false
+  end
+  func wasPressed(state)
+    FOR i=1,self.keys:len() DO if state:wasPressed(self.keys:get(i)) then return true end END
+    return false
+  end
+  func wasReleased(state)
+    FOR i=1,self.keys:len() DO if state:wasReleased(self.keys:get(i)) then return true end END
+    return false
+  end
+  func holdTime(state)
+    var mx=0
+    FOR i=1,self.keys:len() DO
+      var t=state:holdTime(self.keys:get(i))
+      if t>mx then mx=t end
+    END
+    return mx
+  end
+  func isHeld(state, secs) return self:isDown(state) and self:holdTime(state)>=(secs or self.hold_delay) end
+  func update(state, dt)
+    if self:wasPressed(state) and self.on_press then self.on_press() end
+    if self:wasReleased(state) and self.on_release then self.on_release() end
+    if self:isHeld(state, self.hold_delay) and self.on_hold then self.on_hold(self:holdTime(state)) end
+  end
+  func summary()
+    var kl=Array(); self.keys:forEach(func(k) kl:push(k) end)
+    return f"Action[{self.name}] keys=[{tconcat(kl:toTable(),',')}]"
+  end
+end
+
+Class Cursor
+  var x=0.0; var y=0.0; var prev_x=0.0; var prev_y=0.0
+  var delta_x=0.0; var delta_y=0.0; var scroll_y=0.0; var speed=0.0
+  var history=nil; var history_size=10; var visible=true
+  var window_w=800; var window_h=600
+  constructor() self.history=Array() end
+  func setPos(x, y)
+    self.prev_x=self.x; self.prev_y=self.y; self.x=x; self.y=y
+    self.delta_x=self.x-self.prev_x; self.delta_y=self.y-self.prev_y
+  end
+  func update(dt)
+    if dt>0 then self.speed=sqrt(self.delta_x*self.delta_x+self.delta_y*self.delta_y)/dt end
+    self.history:push({x=self.x,y=self.y,t=os.clock()})
+    if self.history:len()>self.history_size then self.history:remove(1) end
+  end
+  func getPos() return {x=self.x,y=self.y} end
+  func getDelta() return {x=self.delta_x,y=self.delta_y} end
+  func inRect(rx,ry,rw,rh) return self.x>=rx and self.x<=rx+rw and self.y>=ry and self.y<=ry+rh end
+  func inCircle(cx,cy,r) var dx=self.x-cx; var dy=self.y-cy; return sqrt(dx*dx+dy*dy)<=r end
+  func distanceTo(ox,oy) var dx=self.x-ox; var dy=self.y-oy; return sqrt(dx*dx+dy*dy) end
+  func isMoving() return self.speed>1.0 end
+end
+
+Class InputBuffer
+  var entries=nil; var max_size=20; var window_ms=500.0
+  constructor(window_ms) self.entries=Array(); self.window_ms=window_ms or 500.0 end
+  func push(key) self.entries:push({key=key,time=os.clock()*1000.0})
+    if self.entries:len()>self.max_size then self.entries:remove(1) end
+  end
+  func wasBuffered(key)
+    local now=os.clock()*1000.0
+    FOR i=self.entries:len(),1,-1 DO
+      local e=self.entries:get(i)
+      if now-e.time>self.window_ms then break end
+      if e.key==key then return true end
+    END
+    return false
+  end
+  func hasCombo(sequence)
+    if sequence:len()==0 then return false end
+    local now=os.clock()*1000.0; local si=sequence:len()
+    FOR i=self.entries:len(),1,-1 DO
+      local e=self.entries:get(i)
+      if now-e.time>self.window_ms then break end
+      if e.key==sequence:get(si) then si-=1; if si==0 then return true end end
+    END
+    return false
+  end
+  func clear() self.entries:clear() end
+  func recent(n)
+    var result=Array()
+    var start=max(1,self.entries:len()-(n or 5)+1)
+    FOR i=start,self.entries:len() DO result:push(self.entries:get(i)) END
+    return result
+  end
+end
+
+Class VirtualAxis
+  var name=""; var value=0.0; var target=0.0
+  var acceleration=8.0; var deceleration=12.0; var deadzone=0.05
+  var clamp_min=-1.0; var clamp_max=1.0
+  var neg_key=nil; var pos_key=nil; var inverted=false
+  constructor(name, neg_key, pos_key)
+    self.name=name; self.neg_key=neg_key; self.pos_key=pos_key
+  end
+  func update(state, dt)
+    self.target=0.0
+    if self.neg_key and state:isDown(self.neg_key) then self.target -= 1.0 end
+    if self.pos_key and state:isDown(self.pos_key) then self.target += 1.0 end
+    if abs(self.target)>0.01 then
+      self.value = self.value + (self.target-self.value)*self.acceleration*dt
+    else
+      var d=self.deceleration*dt
+      if self.value>0 then self.value=max(0,self.value-d)
+      elseif self.value<0 then self.value=min(0,self.value+d)
+      else self.value=0.0 end
+    end
+    self.value=clamp(self.value,self.clamp_min,self.clamp_max)
+    if abs(self.value)<self.deadzone then self.value=0.0 end
+    if self.inverted then self.value=-self.value end
+  end
+  func get() return self.value end
+  func isActive() return abs(self.value)>self.deadzone end
+end
+
+Class InputManager
+  var state=nil; var actions=nil; var axes=nil; var cursor=nil
+  var buffer=nil; var enabled=true; var on_press=nil; var on_release=nil
+  var context="game"; var key_codes=nil
+  constructor()
+    self.state=InputState.new(); self.actions={}; self.axes={}
+    self.cursor=Cursor.new(); self.buffer=InputBuffer.new(400)
+    self.on_press=Array(); self.on_release=Array(); self.key_codes=KeyCode.new()
+    self:_registerDefaultActions()
+  end
+  func _registerDefaultActions()
+    self:action("move_left"):bind("a"):bind("left")
+    self:action("move_right"):bind("d"):bind("right")
+    self:action("move_up"):bind("w"):bind("up")
+    self:action("move_down"):bind("s"):bind("down")
+    self:action("jump"):bind("space"):bind("gp_a")
+    self:action("attack"):bind("z"):bind("mouse1"):bind("gp_x")
+    self:action("pause"):bind("escape"):bind("gp_start")
+    self:action("sprint"):bind("lshift"):bind("gp_lb")
+    self:axis("horizontal","a","d")
+    self:axis("vertical","w","s")
+    self:axis("h_arrow","left","right")
+    self:axis("v_arrow","up","down")
+  end
+  func action(name)
+    if not self.actions[name] then self.actions[name]=ActionBinding.new(name) end
+    return self.actions[name]
+  end
+  func getAction(name) return self.actions[name] end
+  func actionDown(name) var a=self.actions[name]; return a~=nil and a:isDown(self.state) end
+  func actionPressed(name) var a=self.actions[name]; return a~=nil and a:wasPressed(self.state) end
+  func actionReleased(name) var a=self.actions[name]; return a~=nil and a:wasReleased(self.state) end
+  func actionHeld(name,secs) var a=self.actions[name]; return a~=nil and a:isHeld(self.state,secs) end
+  func axis(name,neg_key,pos_key)
+    if not self.axes[name] then self.axes[name]=VirtualAxis.new(name,neg_key,pos_key)
+    else self.axes[name].neg_key=neg_key; self.axes[name].pos_key=pos_key end
+    return self.axes[name]
+  end
+  func getAxis(name) var ax=self.axes[name]; return ax~=nil and ax:get() or 0.0 end
+  func moveDir()
+    return {x=self:getAxis("horizontal")+self:getAxis("h_arrow"),
+            y=self:getAxis("vertical")+self:getAxis("v_arrow")}
+  end
+  func isDown(key)      return self.state:isDown(key) end
+  func wasPressed(key)  return self.state:wasPressed(key) end
+  func wasReleased(key) return self.state:wasReleased(key) end
+  func holdTime(key)    return self.state:holdTime(key) end
+  func simulatePress(key)
+    self.state:beginFrame(); self.state:press(key)
+    self.buffer:push(key)
+    self.on_press:forEach(func(fn) fn(key) end)
+  end
+  func simulateRelease(key)
+    self.state:release(key)
+    self.on_release:forEach(func(fn) fn(key) end)
+  end
+  func simulateMouseMove(x,y) self.cursor:setPos(x,y) end
+  func update(dt)
+    if not self.enabled then return end
+    self.state:beginFrame(); self.state:endFrame(dt)
+    self.cursor:update(dt)
+    local k=next(self.axes)
+    while k~=nil do self.axes[k]:update(self.state,dt); k=next(self.axes,k) end
+    local k2=next(self.actions)
+    while k2~=nil do self.actions[k2]:update(self.state,dt); k2=next(self.actions,k2) end
+  end
+  func onPress(fn)   self.on_press:push(fn);   return self end
+  func onRelease(fn) self.on_release:push(fn); return self end
+  func hasCombo(sequence) return self.buffer:hasCombo(sequence) end
+  func wasBuffered(key)   return self.buffer:wasBuffered(key) end
+  func setContext(ctx) self.context=ctx end
+  func inContext(ctx) return self.context==ctx end
+  func status()
+    PRINT "=== InputManager Status ==="
+    PRINT f"  Enabled : {self.enabled}"
+    PRINT f"  Context : {self.context}"
+    PRINT "==========================="
+  end
+end
+
+-- Island Test
+func input_test()
+  PRINT "=== Input System Island Test (Part 14) ==="
+  var kc=KeyCode.new()
+  assert(kc.UP=="up","Expected up"); assert(kc.SPACE=="space","Expected space")
+  assert(kc.A=="a","Expected a"); assert(kc.GP_A=="gp_a","Expected gp_a")
+  PRINT "PASS: KeyCode constants"
+  var state=InputState.new()
+  state:press("space")
+  assert(state:isDown("space"),"Expected down"); assert(state:wasPressed("space"),"Expected pressed")
+  state:beginFrame(); state:press("space"); state:release("space")
+  assert(state:isUp("space"),"Expected up after release"); assert(state:wasReleased("space"),"Expected released")
+  PRINT "PASS: InputState press/release"
+  state:beginFrame()
+  assert(not state:wasPressed("space"),"Expected cleared"); assert(not state:wasReleased("space"),"Expected cleared")
+  PRINT "PASS: InputState beginFrame"
+  state:clear(); state:press("w"); state:endFrame(0.5)
+  assert(state:holdTime("w")>=0.5,f"Expected hold>=0.5 got {state:holdTime('w')}")
+  assert(state:isHeld("w",0.3),"Expected isHeld true"); assert(not state:isHeld("w",1.0),"Expected false")
+  PRINT f"PASS: Hold time={state:holdTime('w')}"
+  state:clear(); state:press("d"); var h=state:axis1D("a","d")
+  assert(h==1,f"Expected h=1, got {h}")
+  PRINT "PASS: axis1D"
+  var action=ActionBinding.new("jump"); action:bind("space"):bind("gp_a")
+  assert(action.keys:len()==2,"Expected 2 keys")
+  state:clear(); state:press("space")
+  assert(action:isDown(state),"Expected action down"); assert(action:wasPressed(state),"Expected pressed")
+  PRINT "PASS: ActionBinding multi-key"
+  var press_fired=false; var release_fired=false
+  action:onPress(func() press_fired=true end)
+  action:onRelease(func() release_fired=true end)
+  state:clear(); state:press("space"); action:update(state,0.016)
+  assert(press_fired,"Expected press callback")
+  state:beginFrame(); state:press("space"); state:release("space"); action:update(state,0.016)
+  assert(release_fired,"Expected release callback")
+  PRINT "PASS: Action callbacks"
+  var ax=VirtualAxis.new("h","a","d")
+  ax.acceleration=20.0; ax.deceleration=20.0
+  state:clear(); state:press("d"); ax:update(state,0.1)
+  assert(ax:get()>0,f"Expected positive axis, got {ax:get()}")
+  state:release("d"); ax:update(state,0.1)
+  var prev_val=ax:get(); ax:update(state,0.1)
+  assert(ax:get()<=prev_val,"Expected decreasing")
+  PRINT f"PASS: VirtualAxis smooth, val={ax:get()}"
+  var cursor=Cursor.new(); cursor:setPos(100,200)
+  assert(cursor.x==100,"Expected x=100"); assert(cursor.y==200,"Expected y=200")
+  cursor:setPos(150,220)
+  assert(cursor.delta_x==50,f"Expected dx=50, got {cursor.delta_x}")
+  cursor:update(0.016)
+  PRINT f"PASS: Cursor tracking"
+  cursor:setPos(110,210)
+  assert(cursor:inRect(100,200,50,50),"Expected in rect")
+  assert(not cursor:inRect(200,200,50,50),"Expected outside")
+  PRINT "PASS: Cursor inRect"
+  cursor:setPos(100,200)
+  assert(cursor:inCircle(100,200,10),"Expected in circle")
+  assert(not cursor:inCircle(200,200,10),"Expected outside circle")
+  PRINT "PASS: Cursor inCircle"
+  var buf=InputBuffer.new(500)
+  buf:push("a"); buf:push("b"); buf:push("c")
+  assert(buf:wasBuffered("c"),"Expected c buffered"); assert(buf:wasBuffered("a"),"Expected a buffered")
+  assert(not buf:wasBuffered("x"),"Expected x not buffered")
+  PRINT "PASS: InputBuffer"
+  var combo=Array("a","b","c")
+  assert(buf:hasCombo(combo),"Expected combo")
+  PRINT "PASS: Combo detection"
+  var im=InputManager.new()
+  assert(im.state~=nil,"Expected state"); assert(im.cursor~=nil,"Expected cursor")
+  PRINT f"PASS: InputManager created with {#im.actions} default actions"
+  im:simulatePress("space")
+  assert(im:wasPressed("space"),"Expected space pressed")
+  assert(im:actionPressed("jump"),"Expected jump action pressed")
+  im:simulateRelease("space")
+  PRINT "PASS: InputManager simulate"
+  im:simulatePress("d"); im:update(0.1)
+  var h_val=im:getAxis("horizontal")
+  assert(h_val>=0,f"Expected h>=0, got {h_val}")
+  PRINT f"PASS: InputManager axis h={h_val}"
+  im:simulatePress("d"); im:simulatePress("w"); im:update(0.1)
+  var dir=im:moveDir()
+  assert(dir.x>=0,f"Expected positive x, got {dir.x}")
+  PRINT f"PASS: moveDir=({dir.x},{dir.y})"
+  im:setContext("ui"); assert(im:inContext("ui"),"Expected ui context")
+  assert(not im:inContext("game"),"Expected not game"); im:setContext("game")
+  PRINT "PASS: Input context"
+  im:status()
+  PRINT "=== All Input System tests passed ==="
+end
+
+if __MAIN__ then input_test() end

@@ -1,0 +1,28 @@
+-- Lua++ JSON Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 04 -- utils/json.lpp
+
+Class JSON
+    static func stringify(val)
+        IF val == nil THEN return "null" END
+        IF val == true THEN return "true" END
+        IF val == false THEN return "false" END
+        IF type(val) == "number" THEN return tostring(val) END
+        IF type(val) == "string" THEN
+            return "\"" .. val .. "\""
+        END
+        return "{}"
+    end
+
+    static func parse(s)
+        IF s == "null"  THEN return nil   END
+        IF s == "true"  THEN return true  END
+        IF s == "false" THEN return false END
+        IF StringUtils.startsWith(s, "\"") THEN
+            return strsub(s, 2, strlen(s) - 1)
+        END
+        var n = tonumber(s)
+        IF n != nil THEN return n END
+        return nil
+    end
+end

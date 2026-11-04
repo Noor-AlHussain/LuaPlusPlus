@@ -1,0 +1,474 @@
+-- graphics/palette.lpp
+-- Lua++ Color Gradient / Palette / Ramp Library
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available strings: strlen,strsub,strupper,strlower,strfind,
+--   strformat, plus raw tostring/tonumber
+--
+-- Self-contained by design (no cross-file `require` of e.g.
+-- graphics/particle.lpp's Color4), matching this stdlib's existing
+-- convention of every file being independently runnable/testable on
+-- its own -- PColor here is this file's own small color type.
+--
+-- Classes:
+--   PColor       -- an RGBA color (0..1 floats per channel) + hex conversion
+--   GradientStop -- one (position, color) point in a Gradient
+--   Gradient     -- multi-stop, continuously-interpolated color ramp
+--   Palette      -- a named collection of colors (a game's theme/swatch set)
+--   ColorRamp    -- threshold-bucketed (NOT interpolated) color selection,
+--                   e.g. a health bar: green above 50%, yellow above 25%, else red
+
+-- ============================================================
+-- PCOLOR
+-- ============================================================
+
+Class PColor
+    var r = 0.0
+    var g = 0.0
+    var b = 0.0
+    var a = 1.0
+
+    constructor(r, g, b, a)
+        self.r = r ?? 0.0
+        self.g = g ?? 0.0
+        self.b = b ?? 0.0
+        self.a = a ?? 1.0
+    end
+
+    static func fromRGB255(r255, g255, b255, a255)
+        var av = a255 ?? 255
+        return PColor(r255 / 255.0, g255 / 255.0, b255 / 255.0, av / 255.0)
+    end
+
+    -- Parses a "#RRGGBB" or "RRGGBB" (with or without leading '#')
+    -- 6-hex-digit color string; alpha is always 1.0 (8-digit ARGB/RGBA
+    -- hex is intentionally not supported, to keep the parser simple
+    -- and unambiguous). Returns nil if the string isn't exactly 6 hex
+    -- digits after stripping an optional leading '#'.
+    static func fromHex(hexStr)
+        var s = hexStr
+        if strlen(s) > 0 and strsub(s, 1, 1) == "#" then
+            s = strsub(s, 2, strlen(s))
+        end
+        if strlen(s) != 6 then return nil end
+        var rv = pcol_hexPairToInt(strsub(s, 1, 2))
+        var gv = pcol_hexPairToInt(strsub(s, 3, 4))
+        var bv = pcol_hexPairToInt(strsub(s, 5, 6))
+        if rv == nil or gv == nil or bv == nil then return nil end
+        return PColor.fromRGB255(rv, gv, bv, 255)
+    end
+
+    func toHex()
+        var rs = pcol_intToHexPair(floor(self.r * 255.0 + 0.5))
+        var gs = pcol_intToHexPair(floor(self.g * 255.0 + 0.5))
+        var bs = pcol_intToHexPair(floor(self.b * 255.0 + 0.5))
+        return "#" .. rs .. gs .. bs
+    end
+
+    -- Linear interpolation toward `other` at fraction `t` (0..1, not
+    -- clamped here -- callers doing extrapolation get that on
+    -- purpose; Gradient:sample() clamps before calling this).
+    func lerp(other, t)
+        return PColor(
+            self.r + (other.r - self.r) * t,
+            self.g + (other.g - self.g) * t,
+            self.b + (other.b - self.b) * t,
+            self.a + (other.a - self.a) * t
+        )
+    end
+
+    func toString()
+        return self:toHex()
+    end
+end
+
+var PCOL_HEX_DIGITS = "0123456789abcdef"
+
+func pcol_hexDigitValue(ch)
+    var lower = strlower(ch)
+    var i = 1
+    var n = strlen(PCOL_HEX_DIGITS)
+    WHILE i <= n DO
+        if strsub(PCOL_HEX_DIGITS, i, i) == lower then return i - 1 end
+        i += 1
+    END
+    return nil
+end
+
+func pcol_hexPairToInt(pair)
+    if strlen(pair) != 2 then return nil end
+    var hi = pcol_hexDigitValue(strsub(pair, 1, 1))
+    var lo = pcol_hexDigitValue(strsub(pair, 2, 2))
+    if hi == nil or lo == nil then return nil end
+    return hi * 16 + lo
+end
+
+func pcol_intToHexPair(n)
+    var clamped = floor(n)
+    if clamped < 0 then clamped = 0 end
+    if clamped > 255 then clamped = 255 end
+    var hi = floor(clamped / 16)
+    var lo = clamped - hi * 16
+    return strsub(PCOL_HEX_DIGITS, hi + 1, hi + 1) .. strsub(PCOL_HEX_DIGITS, lo + 1, lo + 1)
+end
+
+-- ============================================================
+-- GRADIENTSTOP
+-- ============================================================
+
+Class GradientStop
+    var position = 0.0   -- 0..1
+    var color = nil        -- PColor
+
+    constructor(position, color)
+        self.position = position ?? 0.0
+        self.color = color
+    end
+end
+
+-- ============================================================
+-- GRADIENT -- multi-stop, continuously-interpolated
+-- ============================================================
+
+Class Gradient
+    var stops = nil   -- Array of GradientStop, always kept sorted by position
+
+    constructor()
+        self.stops = Array()
+    end
+
+    -- Adds a stop and re-sorts the stop list by position, so stops
+    -- can be added in any order and :sample() always works correctly.
+    func addStop(position, color)
+        self.stops:push(GradientStop(position, color))
+        self.stops:sort(func(a, b) return a.position < b.position end)
+        return self
+    end
+
+    -- Builds a Gradient with `colors` (an Array of PColor) spaced
+    -- evenly across [0, 1] -- e.g. 3 colors land at positions
+    -- 0.0, 0.5, 1.0. Requires at least 2 colors.
+    static func fromColors(colors)
+        var g = Gradient()
+        var n = colors:len()
+        if n == 1 then
+            g:addStop(0.0, colors:get(1))
+            return g
+        end
+        var i = 1
+        WHILE i <= n DO
+            var pos = (i - 1) / (n - 1)
+            g:addStop(pos, colors:get(i))
+            i += 1
+        END
+        return g
+    end
+
+    -- Samples the gradient at position `t`, clamped to [0,1] first.
+    -- Returns nil if the gradient has no stops at all. A `t` at or
+    -- before the first stop returns that stop's color exactly (no
+    -- extrapolation before the gradient's defined range); likewise
+    -- at or after the last stop.
+    func sample(t)
+        var n = self.stops:len()
+        if n == 0 then return nil end
+        if n == 1 then return self.stops:get(1).color end
+
+        var tc = t
+        if tc < 0.0 then tc = 0.0 end
+        if tc > 1.0 then tc = 1.0 end
+
+        if tc <= self.stops:get(1).position then return self.stops:get(1).color end
+        if tc >= self.stops:get(n).position then return self.stops:get(n).color end
+
+        var i = 1
+        WHILE i < n DO
+            var s1 = self.stops:get(i)
+            var s2 = self.stops:get(i + 1)
+            if tc >= s1.position and tc <= s2.position then
+                var span = s2.position - s1.position
+                var localT = 0.0
+                if span > 0.0 then
+                    localT = (tc - s1.position) / span
+                end
+                return s1.color:lerp(s2.color, localT)
+            end
+            i += 1
+        END
+        return self.stops:get(n).color  -- fallback, should be unreachable
+    end
+
+    func stopCount()
+        return self.stops:len()
+    end
+end
+
+-- ============================================================
+-- PALETTE -- a named collection of colors
+-- ============================================================
+
+Class Palette
+    var colors = nil   -- {} name -> PColor
+    var name = ""
+
+    constructor(name)
+        self.name = name or "palette"
+        self.colors = {}
+    end
+
+    func set(colorName, color)
+        self.colors[colorName] = color
+        return self
+    end
+
+    func get(colorName)
+        return self.colors[colorName]
+    end
+
+    func has(colorName)
+        return self.colors[colorName] != nil
+    end
+
+    -- Returns an Array() of every registered color name, sorted
+    -- alphabetically.
+    func names()
+        var result = Array()
+        FOR n, c IN self.colors DO
+            result:push(n)
+        END
+        result:sort(func(a, b) return a < b end)
+        return result
+    end
+
+    func count()
+        var n = 0
+        FOR name, c IN self.colors DO
+            n = n + 1
+        END
+        return n
+    end
+end
+
+-- ============================================================
+-- COLORRAMP -- threshold-bucketed (not interpolated) color selection
+-- ============================================================
+-- Different use case from Gradient: a health bar wants a HARD switch
+-- to red below 25%, not a smooth blend -- that's what this is for.
+
+Class ColorRampStep
+    var threshold = 0.0
+    var color = nil
+
+    constructor(threshold, color)
+        self.threshold = threshold ?? 0.0
+        self.color = color
+    end
+end
+
+Class ColorRamp
+    var steps = nil   -- Array of ColorRampStep, kept sorted by threshold ascending
+    var belowAllColor = nil   -- returned when value is below every threshold
+
+    constructor(belowAllColor)
+        self.steps = Array()
+        self.belowAllColor = belowAllColor
+    end
+
+    func addStep(threshold, color)
+        self.steps:push(ColorRampStep(threshold, color))
+        self.steps:sort(func(a, b) return a.threshold < b.threshold end)
+        return self
+    end
+
+    -- Returns the color of the HIGHEST-threshold step whose threshold
+    -- is <= `value` (i.e. "the last bucket value has reached or
+    -- passed"). If `value` is below every registered threshold,
+    -- returns self.belowAllColor (which may be nil if never set).
+    func sample(value)
+        var n = self.steps:len()
+        if n == 0 then return self.belowAllColor end
+
+        var result = self.belowAllColor
+        var i = 1
+        WHILE i <= n DO
+            var step = self.steps:get(i)
+            if value >= step.threshold then
+                result = step.color
+            end
+            i += 1
+        END
+        return result
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func pal_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func pal_approx(a, b)
+    return abs(a - b) < 0.01
+end
+
+func pal_run_tests()
+    PRINT "=== graphics/palette.lpp self-tests ==="
+
+    -- Test 1: PColor lerp at t=0 and t=1 matches the endpoints exactly
+    var red = PColor(1.0, 0.0, 0.0, 1.0)
+    var blue = PColor(0.0, 0.0, 1.0, 1.0)
+    var atStart = red:lerp(blue, 0.0)
+    var atEnd = red:lerp(blue, 1.0)
+    pal_check("lerp at t=0 matches the starting color",
+        pal_approx(atStart.r, 1.0) and pal_approx(atStart.b, 0.0))
+    pal_check("lerp at t=1 matches the ending color",
+        pal_approx(atEnd.r, 0.0) and pal_approx(atEnd.b, 1.0))
+
+    -- Test 2: PColor lerp at t=0.5 is the midpoint
+    var mid = red:lerp(blue, 0.5)
+    pal_check("lerp at t=0.5 is the midpoint of both channels",
+        pal_approx(mid.r, 0.5) and pal_approx(mid.b, 0.5))
+
+    -- Test 3: toHex formats correctly for known colors
+    pal_check("pure red converts to hex #ff0000", red:toHex() == "#ff0000")
+    var white = PColor(1.0, 1.0, 1.0, 1.0)
+    pal_check("pure white converts to hex #ffffff", white:toHex() == "#ffffff")
+    var black = PColor(0.0, 0.0, 0.0, 1.0)
+    pal_check("pure black converts to hex #000000", black:toHex() == "#000000")
+
+    -- Test 4: fromHex parses a hex string back into approximately the right channels
+    var parsedRed = PColor.fromHex("#ff0000")
+    pal_check("fromHex parses '#ff0000' back to pure red",
+        pal_approx(parsedRed.r, 1.0) and pal_approx(parsedRed.g, 0.0) and pal_approx(parsedRed.b, 0.0))
+
+    -- Test 5: fromHex works without a leading '#' too
+    var parsedNoHash = PColor.fromHex("00ff00")
+    pal_check("fromHex works without a leading '#'",
+        pal_approx(parsedNoHash.g, 1.0))
+
+    -- Test 6: fromHex rejects malformed input
+    pal_check("fromHex rejects a too-short string", PColor.fromHex("#fff") == nil)
+    pal_check("fromHex rejects non-hex characters", PColor.fromHex("#zzzzzz") == nil)
+
+    -- Test 7: a hex round-trip is stable (color -> hex -> color -> hex)
+    var original = PColor.fromRGB255(52, 152, 219, 255)
+    var hexed = original:toHex()
+    var reparsed = PColor.fromHex(hexed)
+    pal_check("hex round-trip preserves the color within rounding error",
+        pal_approx(original.r, reparsed.r) and pal_approx(original.g, reparsed.g) and
+        pal_approx(original.b, reparsed.b))
+
+    -- Test 8: fromRGB255 conversion is correct
+    var midGray = PColor.fromRGB255(128, 128, 128, 255)
+    pal_check("fromRGB255 divides channels down to the 0..1 range",
+        pal_approx(midGray.r, 128.0 / 255.0))
+
+    -- Test 9: a 2-stop Gradient samples its endpoints and midpoint correctly
+    var g2 = Gradient()
+    g2:addStop(0.0, red)
+    g2:addStop(1.0, blue)
+    pal_check("2-stop gradient samples the start color at t=0",
+        pal_approx(g2:sample(0.0).r, 1.0))
+    pal_check("2-stop gradient samples the end color at t=1",
+        pal_approx(g2:sample(1.0).b, 1.0))
+    pal_check("2-stop gradient samples the midpoint at t=0.5",
+        pal_approx(g2:sample(0.5).r, 0.5) and pal_approx(g2:sample(0.5).b, 0.5))
+
+    -- Test 10: Gradient sample clamps t outside [0,1]
+    pal_check("gradient sample clamps t below 0 to the first stop's color",
+        pal_approx(g2:sample(-5.0).r, 1.0))
+    pal_check("gradient sample clamps t above 1 to the last stop's color",
+        pal_approx(g2:sample(5.0).b, 1.0))
+
+    -- Test 11: a 3-stop gradient samples the correct SEGMENT, not a blend across the whole range
+    var green = PColor(0.0, 1.0, 0.0, 1.0)
+    var g3 = Gradient()
+    g3:addStop(0.0, red)
+    g3:addStop(0.5, green)
+    g3:addStop(1.0, blue)
+    var quarterPoint = g3:sample(0.25)  -- halfway between red and green (first segment)
+    pal_check("3-stop gradient blends within the correct segment (red->green half)",
+        pal_approx(quarterPoint.r, 0.5) and pal_approx(quarterPoint.g, 0.5) and
+        pal_approx(quarterPoint.b, 0.0))
+    var exactMiddleStop = g3:sample(0.5)
+    pal_check("3-stop gradient samples exactly the middle stop's color at its position",
+        pal_approx(exactMiddleStop.g, 1.0) and pal_approx(exactMiddleStop.r, 0.0))
+
+    -- Test 12: stops added out of order are still sampled correctly (auto-sorted)
+    var gUnordered = Gradient()
+    gUnordered:addStop(1.0, blue)
+    gUnordered:addStop(0.0, red)
+    gUnordered:addStop(0.5, green)
+    pal_check("gradient stops added out of order are still sorted correctly",
+        pal_approx(gUnordered:sample(0.5).g, 1.0))
+
+    -- Test 13: Gradient.fromColors evenly spaces N colors across [0,1]
+    var evenGradient = Gradient.fromColors(Array(red, green, blue))
+    pal_check("fromColors places the first color at t=0", evenGradient.stops:get(1).position == 0.0)
+    pal_check("fromColors places the middle color at t=0.5", evenGradient.stops:get(2).position == 0.5)
+    pal_check("fromColors places the last color at t=1", evenGradient.stops:get(3).position == 1.0)
+
+    -- Test 14: an empty Gradient's sample() returns nil, not a crash
+    var emptyGradient = Gradient()
+    pal_check("sampling an empty gradient returns nil", emptyGradient:sample(0.5) == nil)
+
+    -- Test 15: Palette set/get/has
+    var theme = Palette("dark_theme")
+    theme:set("background", PColor.fromHex("#1e1e1e"))
+    theme:set("accent", PColor.fromHex("#569cd6"))
+    pal_check("palette get returns a previously-set color",
+        theme:get("background"):toHex() == "#1e1e1e")
+    pal_check("palette has() is true for a set color", theme:has("accent"))
+    pal_check("palette has() is false for an unset color", not theme:has("nope"))
+
+    -- Test 16: Palette names() returns every registered name, sorted
+    theme:set("border", PColor.fromHex("#333333"))
+    var names = theme:names()
+    pal_check("palette names() returns every registered color name",
+        names:len() == 3)
+    pal_check("palette names() is sorted alphabetically",
+        names:get(1) == "accent" and names:get(2) == "background" and names:get(3) == "border")
+
+    -- Test 17: Palette count()
+    pal_check("palette count() reflects the number of registered colors",
+        theme:count() == 3)
+
+    -- Test 18: ColorRamp picks the correct threshold bucket (health-bar style)
+    var healthRamp = ColorRamp(PColor.fromHex("#000000"))  -- below-all fallback: black
+    healthRamp:addStep(0.0, PColor.fromHex("#ff0000"))   -- red from 0%
+    healthRamp:addStep(0.25, PColor.fromHex("#ffff00"))  -- yellow from 25%
+    healthRamp:addStep(0.5, PColor.fromHex("#00ff00"))   -- green from 50%
+
+    pal_check("ColorRamp picks red just above the 0% threshold",
+        healthRamp:sample(0.1):toHex() == "#ff0000")
+    pal_check("ColorRamp picks yellow once past the 25% threshold",
+        healthRamp:sample(0.3):toHex() == "#ffff00")
+    pal_check("ColorRamp picks green once past the 50% threshold",
+        healthRamp:sample(0.9):toHex() == "#00ff00")
+
+    -- Test 19: ColorRamp uses belowAllColor when value is under every threshold
+    var gappedRamp = ColorRamp(PColor.fromHex("#111111"))
+    gappedRamp:addStep(0.5, PColor.fromHex("#eeeeee"))
+    pal_check("ColorRamp falls back to belowAllColor under the lowest threshold",
+        gappedRamp:sample(0.1):toHex() == "#111111")
+
+    -- Test 20: ColorRamp with a value exactly AT a threshold picks that step (>= semantics)
+    pal_check("ColorRamp treats a value exactly at a threshold as reaching it",
+        healthRamp:sample(0.25):toHex() == "#ffff00")
+
+    -- Test 21: an empty ColorRamp with no belowAllColor set returns nil, not a crash
+    var emptyRamp = ColorRamp()
+    pal_check("an empty ColorRamp with no fallback returns nil", emptyRamp:sample(0.5) == nil)
+
+    PRINT "=== All graphics/palette.lpp tests passed ==="
+end
+
+if __MAIN__ then pal_run_tests() end

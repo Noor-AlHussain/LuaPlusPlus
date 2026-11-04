@@ -1,0 +1,6 @@
+-- expect: none
+;
+var a = 1
+;;
+PRINT a
+;

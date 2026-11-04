@@ -1,0 +1,4 @@
+-- expect: LPP0003 line=3
+var a = 1
+var s = "never closed
+PRINT(a)

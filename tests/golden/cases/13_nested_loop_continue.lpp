@@ -1,0 +1,6 @@
+FOR i = 1, 2 DO
+    FOR j = 1, 3 DO
+        IF j == 2 THEN continue END
+        PRINT f"{i},{j}"
+    END
+END

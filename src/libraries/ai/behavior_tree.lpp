@@ -1,0 +1,1717 @@
+-- ai/behavior_tree.lpp
+-- Lua++ Behavior Tree System
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 15
+--
+-- A full behavior tree system for game AI:
+--   BehaviorNode      -- base node
+--   Selector          -- OR node: succeed on first child success
+--   Sequence          -- AND node: fail on first child failure
+--   Parallel          -- run all children simultaneously
+--   LeafNode          -- action/condition leaf
+--   Inverter          -- decorator: flip success/failure
+--   Repeater          -- decorator: repeat N times
+--   Timeout           -- decorator: fail after duration
+--   AlwaysSucceed     -- decorator: always return success
+--   AlwaysFail        -- decorator: always return failure
+--   Cooldown          -- decorator: lock node for duration
+--   Blackboard        -- shared key-value state for tree
+--   BehaviorTree      -- root container + tick driver
+--
+-- Built-in behaviors:
+--   PatrolBehavior    -- walk between waypoints
+--   ChaseBehavior     -- pursue a target
+--   AttackBehavior    -- strike target in range
+--   FleeBehavior      -- run from threat
+--   WanderBehavior    -- random movement
+--   IdleBehavior      -- wait for duration
+--   GuardBehavior     -- hold position, detect enemies
+--   SearchBehavior    -- look for lost target
+--
+-- Usage:
+--   var bb = Blackboard()
+--   bb:init()
+--   bb:set("hp", 100)
+--
+--   var patrol = PatrolBehavior()
+--   patrol:init(waypoints, 2.0)
+--
+--   var chase = ChaseBehavior()
+--   chase:init("target", 3.0, 8.0)
+--
+--   var attack = AttackBehavior()
+--   attack:init("target", 15, 1.5)
+--
+--   var root = Selector()
+--   root:init("root")
+--   root:addChild(attack)
+--   root:addChild(chase)
+--   root:addChild(patrol)
+--
+--   var tree = BehaviorTree()
+--   tree:init("EnemyAI", root, bb)
+--   tree:tick(0.016)
+--
+-- Status codes:
+--   BT_SUCCESS = 1
+--   BT_FAILURE = 0
+--   BT_RUNNING = 2
+
+-- ============================================================
+-- STATUS CONSTANTS
+-- ============================================================
+
+var BT_FAILURE = 0
+var BT_SUCCESS = 1
+var BT_RUNNING = 2
+
+-- ============================================================
+-- BLACKBOARD
+-- Shared state dictionary passed down the tree on each tick
+-- ============================================================
+
+Class Blackboard
+  var data     = nil
+  var watchers = nil
+  var history  = nil
+  var max_hist = 32
+
+  func init()
+    self.data     = {}
+    self.watchers = {}
+    self.history  = Array()
+  end
+
+  func set(key, value)
+    var old = self.data[key]
+    self.data[key] = value
+    if self.watchers[key] ~= nil then
+      self.watchers[key](key, old, value)
+    end
+  end
+
+  func get(key)
+    return self.data[key]
+  end
+
+  func getOrDefault(key, default_val)
+    var v = self.data[key]
+    if v == nil then return default_val end
+    return v
+  end
+
+  func has(key)
+    return self.data[key] ~= nil
+  end
+
+  func delete(key)
+    self.data[key] = nil
+  end
+
+  func watch(key, callback)
+    self.watchers[key] = callback
+  end
+
+  func unwatch(key)
+    self.watchers[key] = nil
+  end
+
+  func clear()
+    self.data = {}
+  end
+
+  func snapshot()
+    var snap = {}
+    snap.time = self.data["time"] ?? 0
+    snap.hp   = self.data["hp"]   ?? 0
+    return snap
+  end
+
+  func increment(key, amount)
+    var cur = self.data[key] ?? 0
+    self.data[key] = cur + (amount ?? 1)
+  end
+
+  func decrement(key, amount)
+    var cur = self.data[key] ?? 0
+    self.data[key] = cur - (amount ?? 1)
+  end
+
+  func isTrue(key)
+    return self.data[key] == true
+  end
+
+  func isFalse(key)
+    var v = self.data[key]
+    return v == nil or v == false
+  end
+
+  func compare(key, op, value)
+    var v = self.data[key]
+    if v == nil then return false end
+    if op == "==" then return v == value end
+    if op == "~=" then return v ~= value end
+    if op == "<"  then return v < value  end
+    if op == "<=" then return v <= value end
+    if op == ">"  then return v > value  end
+    if op == ">=" then return v >= value end
+    return false
+  end
+
+  func dump()
+    PRINT "[Blackboard]"
+    PRINT f"  hp       = {self.data["hp"] ?? "nil"}"
+    PRINT f"  target   = {self.data["target"] ?? "nil"}"
+    PRINT f"  position = {self.data["pos_x"] ?? 0},{self.data["pos_y"] ?? 0}"
+    PRINT f"  state    = {self.data["state"] ?? "idle"}"
+  end
+end
+
+-- ============================================================
+-- BEHAVIOR NODE BASE
+-- All nodes extend this class
+-- ============================================================
+
+Class BehaviorNode
+  var name          = "node"
+  var status        = 0
+  var tick_count    = 0
+  var active        = true
+
+  func init(n)
+    self.name       = n ?? "node"
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    return BT_FAILURE
+  end
+
+  func reset()
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+  end
+
+  func enable()
+    self.active = true
+  end
+
+  func disable()
+    self.active = false
+  end
+
+  func getStatus()
+    return self.status
+  end
+
+  func getName()
+    return self.name
+  end
+
+  func isRunning()
+    return self.status == BT_RUNNING
+  end
+
+  func isSuccess()
+    return self.status == BT_SUCCESS
+  end
+
+  func isFailure()
+    return self.status == BT_FAILURE
+  end
+end
+
+-- ============================================================
+-- SELECTOR
+-- Tries each child in order. Returns SUCCESS on first
+-- child SUCCESS. Returns FAILURE if all children FAIL.
+-- Remembers running child index for interrupted resumption.
+-- ============================================================
+
+Class Selector extends BehaviorNode
+  var children    = nil
+  var current_idx = 1
+
+  func init(n)
+    self.name        = n ?? "selector"
+    self.children    = Array()
+    self.current_idx = 1
+    self.status      = BT_FAILURE
+    self.tick_count  = 0
+    self.active      = true
+  end
+
+  func addChild(node)
+    push(self.children, node)
+    return self
+  end
+
+  func childCount()
+    return len(self.children)
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var count = len(self.children)
+    FOR i = self.current_idx, count DO
+      var child  = self.children[i]
+      var result = child:tick(bb)
+      if result == BT_SUCCESS then
+        self.current_idx = 1
+        self.status      = BT_SUCCESS
+        return BT_SUCCESS
+      end
+      if result == BT_RUNNING then
+        self.current_idx = i
+        self.status      = BT_RUNNING
+        return BT_RUNNING
+      end
+    END
+    self.current_idx = 1
+    self.status      = BT_FAILURE
+    return BT_FAILURE
+  end
+
+  func reset()
+    self.current_idx = 1
+    self.status      = BT_FAILURE
+    self.tick_count  = 0
+    var count = len(self.children)
+    FOR i = 1, count DO
+      self.children[i]:reset()
+    END
+  end
+end
+
+-- ============================================================
+-- SEQUENCE
+-- Runs each child in order. Returns FAILURE on first child
+-- FAILURE. Returns SUCCESS if all children SUCCEED.
+-- ============================================================
+
+Class Sequence extends BehaviorNode
+  var children    = nil
+  var current_idx = 1
+
+  func init(n)
+    self.name        = n ?? "sequence"
+    self.children    = Array()
+    self.current_idx = 1
+    self.status      = BT_FAILURE
+    self.tick_count  = 0
+    self.active      = true
+  end
+
+  func addChild(node)
+    push(self.children, node)
+    return self
+  end
+
+  func childCount()
+    return len(self.children)
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var count = len(self.children)
+    FOR i = self.current_idx, count DO
+      var child  = self.children[i]
+      var result = child:tick(bb)
+      if result == BT_FAILURE then
+        self.current_idx = 1
+        self.status      = BT_FAILURE
+        return BT_FAILURE
+      end
+      if result == BT_RUNNING then
+        self.current_idx = i
+        self.status      = BT_RUNNING
+        return BT_RUNNING
+      end
+    END
+    self.current_idx = 1
+    self.status      = BT_SUCCESS
+    return BT_SUCCESS
+  end
+
+  func reset()
+    self.current_idx = 1
+    self.status      = BT_FAILURE
+    self.tick_count  = 0
+    var count = len(self.children)
+    FOR i = 1, count DO
+      self.children[i]:reset()
+    END
+  end
+end
+
+-- ============================================================
+-- PARALLEL
+-- Ticks all children every frame.
+-- Policy: REQUIRE_ALL  -> success when all children succeed
+--         REQUIRE_ONE  -> success when any child succeeds
+-- ============================================================
+
+Class Parallel extends BehaviorNode
+  var children         = nil
+  var success_policy   = 1
+  var failure_policy   = 1
+  var success_count    = 0
+  var failure_count    = 0
+
+  func init(n, sp, fp)
+    self.name            = n  ?? "parallel"
+    self.success_policy  = sp ?? 1
+    self.failure_policy  = fp ?? 1
+    self.children        = Array()
+    self.success_count   = 0
+    self.failure_count   = 0
+    self.status          = BT_FAILURE
+    self.tick_count      = 0
+    self.active          = true
+  end
+
+  func addChild(node)
+    push(self.children, node)
+    return self
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var count   = len(self.children)
+    var sc      = 0
+    var fc      = 0
+    FOR i = 1, count DO
+      var child  = self.children[i]
+      var result = child:tick(bb)
+      if result == BT_SUCCESS then sc += 1 end
+      if result == BT_FAILURE then fc += 1 end
+    END
+    self.success_count = sc
+    self.failure_count = fc
+    if self.failure_policy == 1 and fc > 0 then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    if self.success_policy == 1 and sc == count then
+      self.status = BT_SUCCESS
+      return BT_SUCCESS
+    end
+    if self.success_policy == 2 and sc > 0 then
+      self.status = BT_SUCCESS
+      return BT_SUCCESS
+    end
+    if self.failure_policy == 2 and fc == count then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    self.status = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.status        = BT_FAILURE
+    self.tick_count    = 0
+    self.success_count = 0
+    self.failure_count = 0
+    var count = len(self.children)
+    FOR i = 1, count DO
+      self.children[i]:reset()
+    END
+  end
+end
+
+-- ============================================================
+-- LEAF NODE
+-- Action or condition leaf. User provides tick_fn.
+-- tick_fn(bb) must return BT_SUCCESS, BT_FAILURE, or BT_RUNNING
+-- ============================================================
+
+Class LeafNode extends BehaviorNode
+  var tick_fn  = nil
+  var reset_fn = nil
+
+  func init(n, fn, rfn)
+    self.name       = n   ?? "leaf"
+    self.tick_fn    = fn
+    self.reset_fn   = rfn
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    if self.tick_fn == nil then return BT_FAILURE end
+    var result = self.tick_fn(bb)
+    if result == nil then result = BT_FAILURE end
+    self.status = result
+    return result
+  end
+
+  func reset()
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    if self.reset_fn ~= nil then
+      self.reset_fn()
+    end
+  end
+end
+
+-- ============================================================
+-- CONDITION NODE
+-- Shorthand leaf for boolean checks
+-- ============================================================
+
+Class ConditionNode extends BehaviorNode
+  var check_fn = nil
+
+  func init(n, fn)
+    self.name       = n  ?? "condition"
+    self.check_fn   = fn
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    if self.check_fn == nil then return BT_FAILURE end
+    if self.check_fn(bb) then
+      self.status = BT_SUCCESS
+      return BT_SUCCESS
+    end
+    self.status = BT_FAILURE
+    return BT_FAILURE
+  end
+
+  func reset()
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+  end
+end
+
+-- ============================================================
+-- DECORATORS
+-- ============================================================
+
+-- Inverter: flips SUCCESS <-> FAILURE, passes RUNNING through
+Class Inverter extends BehaviorNode
+  var child = nil
+
+  func init(c)
+    self.name       = "inverter"
+    self.child      = c
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    if self.child == nil then return BT_FAILURE end
+    var result = self.child:tick(bb)
+    if result == BT_SUCCESS then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    if result == BT_FAILURE then
+      self.status = BT_SUCCESS
+      return BT_SUCCESS
+    end
+    self.status = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    if self.child ~= nil then self.child:reset() end
+  end
+end
+
+-- Repeater: repeat child N times (0 = infinite until failure)
+Class Repeater extends BehaviorNode
+  var child     = nil
+  var max_count = 0
+  var rep_count = 0
+
+  func init(c, mx)
+    self.name       = "repeater"
+    self.child      = c
+    self.max_count  = mx ?? 0
+    self.rep_count  = 0
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    if self.child == nil then return BT_FAILURE end
+    var result = self.child:tick(bb)
+    if result == BT_RUNNING then
+      self.status = BT_RUNNING
+      return BT_RUNNING
+    end
+    if result == BT_FAILURE then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    self.rep_count += 1
+    if self.max_count > 0 and self.rep_count >= self.max_count then
+      self.rep_count = 0
+      self.status    = BT_SUCCESS
+      return BT_SUCCESS
+    end
+    self.child:reset()
+    self.status = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.rep_count  = 0
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    if self.child ~= nil then self.child:reset() end
+  end
+end
+
+-- Timeout: child must complete within duration seconds
+Class Timeout extends BehaviorNode
+  var child    = nil
+  var duration = 1.0
+  var elapsed  = 0.0
+
+  func init(c, dur)
+    self.name       = "timeout"
+    self.child      = c
+    self.duration   = dur ?? 1.0
+    self.elapsed    = 0.0
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var dt = bb["dt"] ?? 0.016
+    self.elapsed += dt
+    if self.elapsed >= self.duration then
+      self.elapsed = 0.0
+      self.status  = BT_FAILURE
+      return BT_FAILURE
+    end
+    if self.child == nil then return BT_FAILURE end
+    var result = self.child:tick(bb)
+    if result ~= BT_RUNNING then
+      self.elapsed = 0.0
+    end
+    self.status = result
+    return result
+  end
+
+  func reset()
+    self.elapsed    = 0.0
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    if self.child ~= nil then self.child:reset() end
+  end
+end
+
+-- AlwaysSucceed: wraps child, always returns SUCCESS
+Class AlwaysSucceed extends BehaviorNode
+  var child = nil
+
+  func init(c)
+    self.name       = "always_succeed"
+    self.child      = c
+    self.status     = BT_SUCCESS
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    if self.child ~= nil then self.child:tick(bb) end
+    self.status = BT_SUCCESS
+    return BT_SUCCESS
+  end
+
+  func reset()
+    self.status     = BT_SUCCESS
+    self.tick_count = 0
+    if self.child ~= nil then self.child:reset() end
+  end
+end
+
+-- AlwaysFail: wraps child, always returns FAILURE
+Class AlwaysFail extends BehaviorNode
+  var child = nil
+
+  func init(c)
+    self.name       = "always_fail"
+    self.child      = c
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    if self.child ~= nil then self.child:tick(bb) end
+    self.status = BT_FAILURE
+    return BT_FAILURE
+  end
+
+  func reset()
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    if self.child ~= nil then self.child:reset() end
+  end
+end
+
+-- Cooldown: prevent node from ticking again for duration
+Class Cooldown extends BehaviorNode
+  var child        = nil
+  var duration     = 1.0
+  var remaining    = 0.0
+  var last_result  = 0
+
+  func init(c, dur)
+    self.name        = "cooldown"
+    self.child       = c
+    self.duration    = dur ?? 1.0
+    self.remaining   = 0.0
+    self.last_result = BT_FAILURE
+    self.status      = BT_FAILURE
+    self.tick_count  = 0
+    self.active      = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var dt = bb["dt"] ?? 0.016
+    if self.remaining > 0 then
+      self.remaining -= dt
+      return self.last_result
+    end
+    if self.child == nil then return BT_FAILURE end
+    var result = self.child:tick(bb)
+    if result ~= BT_RUNNING then
+      self.remaining   = self.duration
+      self.last_result = result
+    end
+    self.status = result
+    return result
+  end
+
+  func reset()
+    self.remaining   = 0.0
+    self.last_result = BT_FAILURE
+    self.status      = BT_FAILURE
+    self.tick_count  = 0
+    if self.child ~= nil then self.child:reset() end
+  end
+end
+
+-- ============================================================
+-- BEHAVIOR TREE ROOT
+-- ============================================================
+
+Class BehaviorTree
+  var name        = "tree"
+  var root        = nil
+  var blackboard  = nil
+  var running     = false
+  var tick_count  = 0
+  var last_status = 0
+  var on_success  = nil
+  var on_failure  = nil
+
+  func init(n, r, bb)
+    self.name        = n  ?? "tree"
+    self.root        = r
+    self.blackboard  = bb
+    self.running     = false
+    self.tick_count  = 0
+    self.last_status = BT_FAILURE
+    self.on_success  = nil
+    self.on_failure  = nil
+  end
+
+  func setRoot(r)
+    self.root = r
+  end
+
+  func setBlackboard(bb)
+    self.blackboard = bb
+  end
+
+  func tick(dt)
+    if self.root == nil then return BT_FAILURE end
+    self.tick_count += 1
+    if self.blackboard ~= nil and dt ~= nil then
+      self.blackboard.data["dt"]      = dt
+      self.blackboard.data["ticks"]   = self.tick_count
+    end
+    var result = self.root:tick(self.blackboard.data)
+    self.last_status = result
+    self.running     = (result == BT_RUNNING)
+    if result == BT_SUCCESS and self.on_success ~= nil then
+      self.on_success(self.blackboard.data)
+    end
+    if result == BT_FAILURE and self.on_failure ~= nil then
+      self.on_failure(self.blackboard.data)
+    end
+    return result
+  end
+
+  func reset()
+    self.tick_count  = 0
+    self.last_status = BT_FAILURE
+    self.running     = false
+    if self.root ~= nil then self.root:reset() end
+  end
+
+  func isRunning()
+    return self.running
+  end
+
+  func getTickCount()
+    return self.tick_count
+  end
+
+  func onSuccess(fn)
+    self.on_success = fn
+  end
+
+  func onFailure(fn)
+    self.on_failure = fn
+  end
+end
+
+-- ============================================================
+-- BUILT-IN BEHAVIORS
+-- ============================================================
+
+-- PatrolBehavior: move through a list of waypoints
+Class PatrolBehavior extends BehaviorNode
+  var waypoints    = nil
+  var current_wp   = 1
+  var speed        = 2.0
+  var reach_dist   = 0.5
+  var loop_patrol  = true
+  var patrol_done  = false
+
+  func init(wps, spd)
+    self.name        = "patrol"
+    self.waypoints   = wps ?? Array()
+    self.speed       = spd ?? 2.0
+    self.current_wp  = 1
+    self.reach_dist  = 0.5
+    self.loop_patrol = true
+    self.patrol_done = false
+    self.status      = BT_FAILURE
+    self.tick_count  = 0
+    self.active      = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var wp_count = len(self.waypoints ?? Array())
+    if wp_count == 0 then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    if self.patrol_done and self.loop_patrol == false then
+      self.status = BT_SUCCESS
+      return BT_SUCCESS
+    end
+    var wp     = self.waypoints[self.current_wp]
+    var pos_x  = bb["pos_x"] ?? 0
+    var pos_y  = bb["pos_y"] ?? 0
+    var wp_x   = wp.x ?? 0
+    var wp_y   = wp.y ?? 0
+    var dx     = wp_x - pos_x
+    var dy     = wp_y - pos_y
+    var dist   = sqrt(dx * dx + dy * dy)
+    if dist <= self.reach_dist then
+      self.current_wp += 1
+      if self.current_wp > wp_count then
+        if self.loop_patrol then
+          self.current_wp = 1
+        else
+          self.patrol_done = true
+          self.status      = BT_SUCCESS
+          return BT_SUCCESS
+        end
+      end
+      bb["patrol_wp"] = self.current_wp
+    else
+      var dt    = bb["dt"] ?? 0.016
+      var speed = self.speed
+      var len_v = dist
+      if len_v > 0 then
+        var move  = speed * dt
+        var ratio = move / len_v
+        bb["pos_x"] = pos_x + dx * ratio
+        bb["pos_y"] = pos_y + dy * ratio
+      end
+      bb["move_dir_x"] = dx / (dist + 0.0001)
+      bb["move_dir_y"] = dy / (dist + 0.0001)
+    end
+    bb["state"]  = "patrolling"
+    self.status  = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.current_wp  = 1
+    self.patrol_done = false
+    self.status      = BT_FAILURE
+    self.tick_count  = 0
+  end
+end
+
+-- ChaseBehavior: pursue target stored in blackboard
+Class ChaseBehavior extends BehaviorNode
+  var target_key   = "target"
+  var pos_x_key    = "target_x"
+  var pos_y_key    = "target_y"
+  var speed        = 3.0
+  var detect_range = 8.0
+  var give_up_dist = 20.0
+
+  func init(tkey, spd, detect)
+    self.name         = "chase"
+    self.target_key   = tkey    ?? "target"
+    self.speed        = spd     ?? 3.0
+    self.detect_range = detect  ?? 8.0
+    self.give_up_dist = (detect ?? 8.0) * 2.5
+    self.status       = BT_FAILURE
+    self.tick_count   = 0
+    self.active       = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var target = bb[self.target_key]
+    if target == nil then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    var pos_x  = bb["pos_x"]   ?? 0
+    var pos_y  = bb["pos_y"]   ?? 0
+    var tx     = bb["target_x"] ?? 0
+    var ty     = bb["target_y"] ?? 0
+    var dx     = tx - pos_x
+    var dy     = ty - pos_y
+    var dist   = sqrt(dx * dx + dy * dy)
+    if dist > self.give_up_dist then
+      bb["state"]  = "lost_target"
+      self.status  = BT_FAILURE
+      return BT_FAILURE
+    end
+    if dist > self.detect_range then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    var dt    = bb["dt"] ?? 0.016
+    var move  = self.speed * dt
+    if dist > 0 then
+      var ratio = move / dist
+      bb["pos_x"] = pos_x + dx * ratio
+      bb["pos_y"] = pos_y + dy * ratio
+    end
+    bb["move_dir_x"] = dx / (dist + 0.0001)
+    bb["move_dir_y"] = dy / (dist + 0.0001)
+    bb["state"]      = "chasing"
+    bb["dist_to_target"] = dist
+    self.status = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+  end
+end
+
+-- AttackBehavior: strike target when in range
+Class AttackBehavior extends BehaviorNode
+  var target_key    = "target"
+  var damage        = 10
+  var attack_range  = 1.5
+  var attack_speed  = 1.0
+  var cooldown_rem  = 0.0
+
+  func init(tkey, dmg, rng)
+    self.name         = "attack"
+    self.target_key   = tkey ?? "target"
+    self.damage       = dmg  ?? 10
+    self.attack_range = rng  ?? 1.5
+    self.attack_speed = 1.0
+    self.cooldown_rem = 0.0
+    self.status       = BT_FAILURE
+    self.tick_count   = 0
+    self.active       = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var dt = bb["dt"] ?? 0.016
+    if self.cooldown_rem > 0 then
+      self.cooldown_rem -= dt
+      self.status        = BT_RUNNING
+      return BT_RUNNING
+    end
+    var target = bb[self.target_key]
+    if target == nil then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    var pos_x = bb["pos_x"]    ?? 0
+    var pos_y = bb["pos_y"]    ?? 0
+    var tx    = bb["target_x"] ?? 0
+    var ty    = bb["target_y"] ?? 0
+    var dx    = tx - pos_x
+    var dy    = ty - pos_y
+    var dist  = sqrt(dx * dx + dy * dy)
+    if dist > self.attack_range then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    bb["attack_damage"] = self.damage
+    bb["attacking"]     = true
+    bb["state"]         = "attacking"
+    self.cooldown_rem   = 1.0 / self.attack_speed
+    self.status         = BT_SUCCESS
+    return BT_SUCCESS
+  end
+
+  func reset()
+    self.cooldown_rem = 0.0
+    self.status       = BT_FAILURE
+    self.tick_count   = 0
+  end
+end
+
+-- FleeBehavior: run away from threat
+Class FleeBehavior extends BehaviorNode
+  var threat_key    = "threat"
+  var flee_speed    = 4.0
+  var safe_distance = 12.0
+  var trigger_dist  = 5.0
+
+  func init(tkey, spd, safe)
+    self.name          = "flee"
+    self.threat_key    = tkey ?? "threat"
+    self.flee_speed    = spd  ?? 4.0
+    self.safe_distance = safe ?? 12.0
+    self.trigger_dist  = 5.0
+    self.status        = BT_FAILURE
+    self.tick_count    = 0
+    self.active        = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var threat = bb[self.threat_key]
+    if threat == nil then
+      self.status = BT_FAILURE
+      return BT_FAILURE
+    end
+    var pos_x  = bb["pos_x"]    ?? 0
+    var pos_y  = bb["pos_y"]    ?? 0
+    var tx     = bb["threat_x"] ?? 0
+    var ty     = bb["threat_y"] ?? 0
+    var dx     = pos_x - tx
+    var dy     = pos_y - ty
+    var dist   = sqrt(dx * dx + dy * dy)
+    if dist >= self.safe_distance then
+      bb["state"]  = "safe"
+      self.status  = BT_SUCCESS
+      return BT_SUCCESS
+    end
+    if dist < 0.001 then
+      dx = 1.0
+      dy = 0.0
+      dist = 1.0
+    end
+    var dt    = bb["dt"] ?? 0.016
+    var move  = self.flee_speed * dt
+    var ratio = move / dist
+    bb["pos_x"]      = pos_x + dx * ratio
+    bb["pos_y"]      = pos_y + dy * ratio
+    bb["state"]      = "fleeing"
+    bb["flee_dist"]  = dist
+    self.status = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+  end
+end
+
+-- WanderBehavior: random movement in an area
+Class WanderBehavior extends BehaviorNode
+  var area_size    = 10.0
+  var speed        = 1.5
+  var dir_x        = 1.0
+  var dir_y        = 0.0
+  var change_timer = 0.0
+  var change_every = 2.0
+  var origin_x     = 0.0
+  var origin_y     = 0.0
+
+  func init(area, spd)
+    self.name         = "wander"
+    self.area_size    = area  ?? 10.0
+    self.speed        = spd   ?? 1.5
+    self.dir_x        = 1.0
+    self.dir_y        = 0.0
+    self.change_timer = 0.0
+    self.change_every = 2.0
+    self.origin_x     = 0.0
+    self.origin_y     = 0.0
+    self.status       = BT_FAILURE
+    self.tick_count   = 0
+    self.active       = true
+  end
+
+  func pickNewDirection()
+    var angle  = random() * 6.2832
+    self.dir_x = cos(angle)
+    self.dir_y = sin(angle)
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var dt = bb["dt"] ?? 0.016
+    self.change_timer += dt
+    if self.change_timer >= self.change_every then
+      self.change_timer = 0.0
+      self:pickNewDirection()
+    end
+    var pos_x = bb["pos_x"] ?? self.origin_x
+    var pos_y = bb["pos_y"] ?? self.origin_y
+    pos_x += self.dir_x * self.speed * dt
+    pos_y += self.dir_y * self.speed * dt
+    var ox   = self.origin_x
+    var oy   = self.origin_y
+    var edx  = pos_x - ox
+    var edy  = pos_y - oy
+    var edist = sqrt(edx * edx + edy * edy)
+    if edist > self.area_size then
+      self:pickNewDirection()
+      pos_x = ox + (pos_x - ox) * (self.area_size / edist)
+      pos_y = oy + (pos_y - oy) * (self.area_size / edist)
+    end
+    bb["pos_x"]      = pos_x
+    bb["pos_y"]      = pos_y
+    bb["move_dir_x"] = self.dir_x
+    bb["move_dir_y"] = self.dir_y
+    bb["state"]      = "wandering"
+    self.status = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.change_timer = 0.0
+    self.status       = BT_FAILURE
+    self.tick_count   = 0
+  end
+end
+
+-- IdleBehavior: stand still for a set duration
+Class IdleBehavior extends BehaviorNode
+  var duration = 1.0
+  var elapsed  = 0.0
+
+  func init(dur)
+    self.name       = "idle"
+    self.duration   = dur ?? 1.0
+    self.elapsed    = 0.0
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var dt = bb["dt"] ?? 0.016
+    self.elapsed += dt
+    bb["state"] = "idle"
+    if self.elapsed >= self.duration then
+      self.elapsed = 0.0
+      self.status  = BT_SUCCESS
+      return BT_SUCCESS
+    end
+    self.status = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.elapsed    = 0.0
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+  end
+end
+
+-- GuardBehavior: hold position, alert when enemy in range
+Class GuardBehavior extends BehaviorNode
+  var alert_range    = 6.0
+  var post_x         = 0.0
+  var post_y         = 0.0
+  var alert_key      = "enemy_detected"
+
+  func init(px, py, rng)
+    self.name       = "guard"
+    self.post_x     = px  ?? 0.0
+    self.post_y     = py  ?? 0.0
+    self.alert_range = rng ?? 6.0
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+    self.active     = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var target = bb["target"]
+    bb["state"] = "guarding"
+    if target ~= nil then
+      var tx   = bb["target_x"] ?? 0
+      var ty   = bb["target_y"] ?? 0
+      var dx   = tx - self.post_x
+      var dy   = ty - self.post_y
+      var dist = sqrt(dx * dx + dy * dy)
+      if dist <= self.alert_range then
+        bb[self.alert_key] = true
+        bb["state"]        = "alert"
+        self.status        = BT_SUCCESS
+        return BT_SUCCESS
+      end
+    end
+    bb[self.alert_key] = false
+    self.status        = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.status     = BT_FAILURE
+    self.tick_count = 0
+  end
+end
+
+-- SearchBehavior: look for a lost target
+Class SearchBehavior extends BehaviorNode
+  var search_time    = 5.0
+  var elapsed        = 0.0
+  var found_key      = "target_found"
+  var speed          = 2.0
+  var search_radius  = 8.0
+  var search_angle   = 0.0
+
+  func init(dur, spd)
+    self.name          = "search"
+    self.search_time   = dur  ?? 5.0
+    self.speed         = spd  ?? 2.0
+    self.elapsed       = 0.0
+    self.search_radius = 8.0
+    self.search_angle  = 0.0
+    self.status        = BT_FAILURE
+    self.tick_count    = 0
+    self.active        = true
+  end
+
+  func tick(bb)
+    if self.active == false then return BT_FAILURE end
+    self.tick_count += 1
+    var dt = bb["dt"] ?? 0.016
+    self.elapsed += dt
+    if bb[self.found_key] then
+      self.elapsed = 0.0
+      self.status  = BT_SUCCESS
+      return BT_SUCCESS
+    end
+    if self.elapsed >= self.search_time then
+      self.elapsed = 0.0
+      bb["state"]  = "search_failed"
+      self.status  = BT_FAILURE
+      return BT_FAILURE
+    end
+    self.search_angle += dt * 2.0
+    var sx = cos(self.search_angle) * self.search_radius
+    var sy = sin(self.search_angle) * self.search_radius
+    bb["search_x"] = sx
+    bb["search_y"] = sy
+    bb["state"]    = "searching"
+    self.status    = BT_RUNNING
+    return BT_RUNNING
+  end
+
+  func reset()
+    self.elapsed      = 0.0
+    self.search_angle = 0.0
+    self.status       = BT_FAILURE
+    self.tick_count   = 0
+  end
+end
+
+-- ============================================================
+-- UTILITY: Build a simple enemy AI tree
+-- ============================================================
+
+func buildEnemyAI(waypoints)
+  var bb = Blackboard()
+  bb:init()
+  bb:set("hp",     100)
+  bb:set("pos_x",  0.0)
+  bb:set("pos_y",  0.0)
+  bb:set("state",  "idle")
+
+  var attack_seq = Sequence()
+  attack_seq:init("attack_seq")
+
+  var in_range_cond = ConditionNode()
+  in_range_cond:init("in_attack_range", func(b)
+    var dist = b["dist_to_target"] ?? 999
+    return dist <= 2.0
+  end)
+
+  var atk = AttackBehavior()
+  atk:init("target", 20, 2.0)
+
+  attack_seq:addChild(in_range_cond)
+  attack_seq:addChild(atk)
+
+  var chase = ChaseBehavior()
+  chase:init("target", 4.0, 10.0)
+
+  var patrol = PatrolBehavior()
+  patrol:init(waypoints, 2.0)
+
+  var root = Selector()
+  root:init("enemy_root")
+  root:addChild(attack_seq)
+  root:addChild(chase)
+  root:addChild(patrol)
+
+  var tree = BehaviorTree()
+  tree:init("EnemyAI", root, bb)
+  return tree
+end
+
+-- ============================================================
+-- ISLAND TEST -- Run: ./lua++ src/libraries/ai/behavior_tree.lpp
+-- ============================================================
+
+PRINT "=== Behavior Tree Island Test (Part 15) ==="
+PRINT ""
+
+var passed = 0
+var failed = 0
+
+func check(label, cond)
+  if cond then
+    PRINT f"  [PASS] {label}"
+    passed += 1
+  else
+    PRINT f"  [FAIL] {label}"
+    failed += 1
+  end
+end
+
+-- Test 1: Blackboard set/get
+PRINT "-- Blackboard --"
+var bb = Blackboard()
+bb:init()
+bb:set("hp", 100)
+bb:set("speed", 5.5)
+bb:set("alive", true)
+check("bb:set/get number",  bb:get("hp") == 100)
+check("bb:get float",       bb:get("speed") == 5.5)
+check("bb:has existing",    bb:has("hp"))
+check("bb:has missing",     bb:has("missing") == false)
+check("bb:getOrDefault",    bb:getOrDefault("missing", 42) == 42)
+check("bb:isTrue",          bb:isTrue("alive"))
+
+-- Test 2: Blackboard compare
+bb:set("score", 80)
+check("bb:compare ==",  bb:compare("score", "==", 80))
+check("bb:compare >",   bb:compare("score", ">",  70))
+check("bb:compare <",   bb:compare("score", "<",  90))
+check("bb:compare >=",  bb:compare("score", ">=", 80))
+
+-- Test 3: Blackboard increment/decrement
+bb:set("counter", 10)
+bb:increment("counter", 5)
+check("bb:increment",   bb:get("counter") == 15)
+bb:decrement("counter", 3)
+check("bb:decrement",   bb:get("counter") == 12)
+
+-- All direct node tests use plain tables {key=val} so bb["key"] works correctly
+var plain = {hp=80, dt=0.016, score=50}
+
+-- Test 4: LeafNode
+PRINT ""
+PRINT "-- LeafNode --"
+var leaf_ok = LeafNode()
+leaf_ok:init("always_ok", func(b) return BT_SUCCESS end)
+check("leaf SUCCESS",   leaf_ok:tick(plain) == BT_SUCCESS)
+
+var leaf_fail = LeafNode()
+leaf_fail:init("always_fail", func(b) return BT_FAILURE end)
+check("leaf FAILURE",   leaf_fail:tick(plain) == BT_FAILURE)
+
+var leaf_run = LeafNode()
+leaf_run:init("running", func(b) return BT_RUNNING end)
+check("leaf RUNNING",   leaf_run:tick(plain) == BT_RUNNING)
+
+-- Test 5: ConditionNode (plain table: b["hp"] works)
+PRINT ""
+PRINT "-- ConditionNode --"
+var cond_hp = ConditionNode()
+cond_hp:init("hp_check", func(b) return b["hp"] > 50 end)
+check("condition TRUE",   cond_hp:tick({hp=80}) == BT_SUCCESS)
+check("condition FALSE",  cond_hp:tick({hp=20}) == BT_FAILURE)
+
+-- Test 6: Inverter
+PRINT ""
+PRINT "-- Inverter --"
+var inv = Inverter()
+inv:init(leaf_ok)
+check("inverter flips SUCCESS",   inv:tick(plain) == BT_FAILURE)
+var inv2 = Inverter()
+inv2:init(leaf_fail)
+check("inverter flips FAILURE",   inv2:tick(plain) == BT_SUCCESS)
+
+-- Test 7: Sequence
+PRINT ""
+PRINT "-- Sequence --"
+var seq = Sequence()
+seq:init("test_seq")
+var ls1 = LeafNode()
+ls1:init("s1", func(b) return BT_SUCCESS end)
+var ls2 = LeafNode()
+ls2:init("s2", func(b) return BT_SUCCESS end)
+seq:addChild(ls1)
+seq:addChild(ls2)
+check("sequence all succeed",           seq:tick(plain) == BT_SUCCESS)
+check("sequence child count",           seq:childCount() == 2)
+
+var seq2 = Sequence()
+seq2:init("test_seq2")
+var lf1 = LeafNode()
+lf1:init("f1", func(b) return BT_FAILURE end)
+var ls3 = LeafNode()
+ls3:init("s3", func(b) return BT_SUCCESS end)
+seq2:addChild(lf1)
+seq2:addChild(ls3)
+check("sequence fails on first failure",  seq2:tick(plain) == BT_FAILURE)
+
+-- Test 8: Selector
+PRINT ""
+PRINT "-- Selector --"
+var sel = Selector()
+sel:init("test_sel")
+var lf2 = LeafNode()
+lf2:init("f2", func(b) return BT_FAILURE end)
+var ls4 = LeafNode()
+ls4:init("s4", func(b) return BT_SUCCESS end)
+sel:addChild(lf2)
+sel:addChild(ls4)
+check("selector succeeds on second",  sel:tick(plain) == BT_SUCCESS)
+
+var sel2 = Selector()
+sel2:init("test_sel2")
+var lf3 = LeafNode()
+lf3:init("f3", func(b) return BT_FAILURE end)
+var lf4 = LeafNode()
+lf4:init("f4", func(b) return BT_FAILURE end)
+sel2:addChild(lf3)
+sel2:addChild(lf4)
+check("selector all fail",  sel2:tick(plain) == BT_FAILURE)
+
+-- Test 9: AlwaysSucceed / AlwaysFail
+PRINT ""
+PRINT "-- Decorators --"
+var as_ = AlwaysSucceed()
+as_:init(leaf_fail)
+check("always_succeed wraps FAILURE",  as_:tick(plain) == BT_SUCCESS)
+
+var af = AlwaysFail()
+af:init(leaf_ok)
+check("always_fail wraps SUCCESS",     af:tick(plain) == BT_FAILURE)
+
+-- Test 10: Repeater
+var rep_count = 0
+var rep_leaf = LeafNode()
+rep_leaf:init("rep", func(b)
+  rep_count += 1
+  return BT_SUCCESS
+end)
+var rep = Repeater()
+rep:init(rep_leaf, 3)
+rep:tick(plain)
+rep:tick(plain)
+var r3 = rep:tick(plain)
+check("repeater completes after 3",  r3 == BT_SUCCESS)
+check("repeater ticked leaf 3x",     rep_count == 3)
+
+-- Test 11: BehaviorTree wrapper
+PRINT ""
+PRINT "-- BehaviorTree --"
+var bt_bb = Blackboard()
+bt_bb:init()
+bt_bb:set("dt", 0.016)
+
+var bt_leaf = LeafNode()
+bt_leaf:init("main", func(b) return BT_SUCCESS end)
+
+var bt = BehaviorTree()
+bt:init("test_tree", bt_leaf, bt_bb)
+var bt_result = bt:tick(0.016)
+check("tree tick SUCCESS",   bt_result == BT_SUCCESS)
+check("tree tick_count",     bt:getTickCount() == 1)
+check("tree not running",    bt:isRunning() == false)
+
+-- Test 12: WanderBehavior (plain table)
+PRINT ""
+PRINT "-- Built-in Behaviors --"
+var wander_data = {pos_x=0.0, pos_y=0.0, dt=0.1}
+var wander = WanderBehavior()
+wander:init(10.0, 2.0)
+var wr = wander:tick(wander_data)
+check("wander returns RUNNING",  wr == BT_RUNNING)
+check("wander sets state",       wander_data["state"] == "wandering")
+
+-- Test 13: IdleBehavior (plain table)
+var idle_data = {dt=0.5}
+var idle = IdleBehavior()
+idle:init(1.0)
+var ir1 = idle:tick(idle_data)
+check("idle RUNNING after 0.5s",  ir1 == BT_RUNNING)
+var ir2 = idle:tick(idle_data)
+check("idle SUCCESS after 1.0s",  ir2 == BT_SUCCESS)
+
+-- Test 14: AttackBehavior out of range
+var atk_data = {dt=0.016, target="enemy", pos_x=0.0, pos_y=0.0, target_x=10.0, target_y=0.0}
+var atk2 = AttackBehavior()
+atk2:init("target", 20, 2.0)
+var ar = atk2:tick(atk_data)
+check("attack FAIL when out of range",  ar == BT_FAILURE)
+
+-- Test 14b: AttackBehavior in range
+atk_data["target_x"] = 1.0
+atk_data["target_y"] = 0.0
+var ar2 = atk2:tick(atk_data)
+check("attack SUCCESS when in range",  ar2 == BT_SUCCESS)
+check("attack sets damage",            atk_data["attack_damage"] == 20)
+
+-- Test 15: ChaseBehavior
+var chase_data = {dt=0.1, target="enemy", pos_x=0.0, pos_y=0.0, target_x=5.0, target_y=0.0}
+var chase2 = ChaseBehavior()
+chase2:init("target", 3.0, 10.0)
+var cr = chase2:tick(chase_data)
+check("chase RUNNING toward target",  cr == BT_RUNNING)
+check("chase sets state",             chase_data["state"] == "chasing")
+
+-- Test 16: FleeBehavior
+var flee_data = {dt=0.1, threat="enemy", pos_x=0.0, pos_y=0.0, threat_x=2.0, threat_y=0.0}
+var flee2 = FleeBehavior()
+flee2:init("threat", 4.0, 10.0)
+var fr = flee2:tick(flee_data)
+check("flee RUNNING from threat",  fr == BT_RUNNING)
+check("flee sets state",           flee_data["state"] == "fleeing")
+
+-- Test 17: PatrolBehavior
+PRINT ""
+PRINT "-- PatrolBehavior --"
+var wps = Array()
+push(wps, {x=0.0, y=0.0})
+push(wps, {x=5.0, y=0.0})
+push(wps, {x=5.0, y=5.0})
+
+var patrol_data = {pos_x=0.0, pos_y=0.0, dt=0.1}
+var pat = PatrolBehavior()
+pat:init(wps, 5.0)
+var pr = pat:tick(patrol_data)
+check("patrol RUNNING",       pr == BT_RUNNING)
+check("patrol sets state",    patrol_data["state"] == "patrolling")
+
+-- Test 18: Composite tree with BehaviorTree (data flows through .data)
+PRINT ""
+PRINT "-- Composite Tree --"
+var comp_bb = Blackboard()
+comp_bb:init()
+comp_bb:set("health", 75)
+
+var health_ok = ConditionNode()
+health_ok:init("health_ok", func(b) return b["health"] > 50 end)
+
+var act_leaf = LeafNode()
+act_leaf:init("act", func(b) return BT_SUCCESS end)
+
+var comp_seq = Sequence()
+comp_seq:init("comp_seq")
+comp_seq:addChild(health_ok)
+comp_seq:addChild(act_leaf)
+
+var comp_root = Selector()
+comp_root:init("comp_root")
+comp_root:addChild(comp_seq)
+
+var comp_bt = BehaviorTree()
+comp_bt:init("composite", comp_root, comp_bb)
+var comp_result = comp_bt:tick(0.016)
+check("composite tree healthy unit",   comp_result == BT_SUCCESS)
+
+comp_bb:set("health", 20)
+health_ok:reset()
+comp_seq:reset()
+comp_root:reset()
+var comp_result2 = comp_bt:tick(0.016)
+check("composite tree low health",     comp_result2 == BT_FAILURE)
+
+-- Test 19: Timeout decorator (plain table)
+PRINT ""
+PRINT "-- Timeout --"
+var to_data = {dt=0.4}
+var to_leaf = LeafNode()
+to_leaf:init("to_leaf", func(b) return BT_RUNNING end)
+var timeout = Timeout()
+timeout:init(to_leaf, 1.0)
+var t1 = timeout:tick(to_data)
+check("timeout RUNNING at 0.4s",   t1 == BT_RUNNING)
+var t2 = timeout:tick(to_data)
+check("timeout RUNNING at 0.8s",   t2 == BT_RUNNING)
+var t3 = timeout:tick(to_data)
+check("timeout FAILURE at 1.2s",   t3 == BT_FAILURE)
+
+-- Test 20: Parallel
+PRINT ""
+PRINT "-- Parallel --"
+var par = Parallel()
+par:init("par", 1, 1)
+var par_l1 = LeafNode()
+par_l1:init("pl1", func(b) return BT_SUCCESS end)
+var par_l2 = LeafNode()
+par_l2:init("pl2", func(b) return BT_SUCCESS end)
+par:addChild(par_l1)
+par:addChild(par_l2)
+check("parallel all succeed",  par:tick(plain) == BT_SUCCESS)
+
+var par2 = Parallel()
+par2:init("par2", 1, 1)
+var par_f1 = LeafNode()
+par_f1:init("pf1", func(b) return BT_FAILURE end)
+var par_s1 = LeafNode()
+par_s1:init("ps1", func(b) return BT_SUCCESS end)
+par2:addChild(par_f1)
+par2:addChild(par_s1)
+check("parallel fails on any failure",  par2:tick(plain) == BT_FAILURE)
+
+-- Test 21: buildEnemyAI utility
+PRINT ""
+PRINT "-- buildEnemyAI --"
+var ai_wps = Array()
+push(ai_wps, {x=0.0, y=0.0})
+push(ai_wps, {x=10.0, y=0.0})
+push(ai_wps, {x=10.0, y=10.0})
+
+var enemy_tree = buildEnemyAI(ai_wps)
+check("enemy tree created",             enemy_tree ~= nil)
+check("enemy tree has blackboard",      enemy_tree.blackboard ~= nil)
+var et_result = enemy_tree:tick(0.016)
+check("enemy tree ticks without crash", et_result ~= nil)
+
+-- Test 22: Cooldown decorator (plain table)
+PRINT ""
+PRINT "-- Cooldown --"
+var cd_counter = 0
+var cd_leaf = LeafNode()
+cd_leaf:init("cd_leaf", func(b)
+  cd_counter += 1
+  return BT_SUCCESS
+end)
+var cd = Cooldown()
+cd:init(cd_leaf, 1.0)
+var cdr1 = cd:tick({dt=0.3})
+check("cooldown SUCCESS on first tick",       cdr1 == BT_SUCCESS)
+var cdr2 = cd:tick({dt=0.3})
+check("cooldown cached during cooldown",      cdr2 == BT_SUCCESS)
+check("cooldown leaf called exactly once",    cd_counter == 1)
+
+-- Test 23: GuardBehavior (plain table)
+PRINT ""
+PRINT "-- GuardBehavior --"
+var guard = GuardBehavior()
+guard:init(0.0, 0.0, 5.0)
+var guard_data = {dt=0.016}
+var gr1 = guard:tick(guard_data)
+check("guard RUNNING with no target",       gr1 == BT_RUNNING)
+
+guard_data["target"]   = "enemy"
+guard_data["target_x"] = 4.0
+guard_data["target_y"] = 0.0
+var gr2 = guard:tick(guard_data)
+check("guard SUCCESS target in range",      gr2 == BT_SUCCESS)
+check("guard sets alert flag",              guard_data["enemy_detected"] == true)
+
+-- Test 24: SearchBehavior (plain table)
+PRINT ""
+PRINT "-- SearchBehavior --"
+var search_data = {dt=0.1, target_found=false}
+var search = SearchBehavior()
+search:init(3.0, 2.0)
+var sr1 = search:tick(search_data)
+check("search RUNNING",           sr1 == BT_RUNNING)
+search_data["dt"] = 1.5
+search:tick(search_data)
+var sr_end = search:tick(search_data)
+check("search FAILURE on timeout",  sr_end == BT_FAILURE)
+
+-- Test 25: Reset propagation
+PRINT ""
+PRINT "-- Reset Propagation --"
+var reset_leaf = LeafNode()
+reset_leaf:init("rl", func(b) return BT_SUCCESS end)
+reset_leaf:tick(plain)
+check("leaf tick_count > 0 before reset",   reset_leaf.tick_count > 0)
+reset_leaf:reset()
+check("leaf tick_count = 0 after reset",    reset_leaf.tick_count == 0)
+check("leaf status FAILURE after reset",    reset_leaf.status == BT_FAILURE)
+
+-- Final summary
+PRINT ""
+PRINT f"Results: {passed} passed, {failed} failed"
+if failed == 0 then
+  PRINT "All behavior tree tests passed!"
+else
+  PRINT f"WARNING: {failed} test(s) failed"
+end

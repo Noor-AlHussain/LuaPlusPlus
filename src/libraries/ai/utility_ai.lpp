@@ -1,0 +1,466 @@
+-- ai/utility_ai.lpp
+-- Lua++ Utility AI Library — scoring-based decision making
+-- Copyright (c) 2025-2026 Noor AlHussain -- MIT License
+-- Part 21
+--
+-- INTERPRETER RULES:
+-- * No integer key 0 or negative table keys (segfault)
+-- * No FOR i=N,1 countdown (use WHILE)
+-- * No var a,b = func() (use table returns)
+-- * Available math: floor,ceil,abs,sqrt,max,min,sin,cos,random,pow,
+--   atan,log,exp,tan (NOT asin,acos,fmod)
+--
+-- Utility AI complements this project's existing `statemachine.lpp`
+-- (finite state machines) and `behavior_tree.lpp` (hierarchical
+-- priority trees): rather than hand-authoring transition rules or a
+-- fixed evaluation tree, each candidate action scores itself against
+-- the current world state via one or more "considerations" (each
+-- mapping a single input, like "distance to enemy" or "my health
+-- fraction", through a response curve into a 0..1 score), and the
+-- reasoner picks the action with the best combined score. This is the
+-- same pattern used by e.g. The Sims' and Rimworld's AI.
+--
+-- Self-contained by design (no cross-file `require`), matching this
+-- stdlib's existing convention of every file being independently
+-- runnable/testable on its own.
+--
+-- Classes:
+--   Curve         -- static response-curve functions (input 0..1 -> score 0..1)
+--   Consideration -- one named scoring input (getter + curve + weight)
+--   UtilityAction -- a candidate action = a set of Considerations
+--   UtilityAI     -- the reasoner: register actions, evaluate(context)
+
+-- ============================================================
+-- CURVE -- response curves, all mapping [0,1] -> [0,1]
+-- ============================================================
+-- Every curve clamps its input to [0,1] first, so callers don't need
+-- to pre-clamp their raw consideration values.
+
+Class Curve
+    static func _clamp01(x)
+        if x < 0.0 then return 0.0 end
+        if x > 1.0 then return 1.0 end
+        return x
+    end
+
+    static func linear(x)
+        return Curve._clamp01(x)
+    end
+
+    static func inverse(x)
+        return 1.0 - Curve._clamp01(x)
+    end
+
+    -- Quadratic ease-in: slow start, fast finish. Good for "danger
+    -- ramps up sharply as health drops toward zero" style curves.
+    static func quadratic(x)
+        var c = Curve._clamp01(x)
+        return c * c
+    end
+
+    -- Quadratic ease-out: fast start, slow finish.
+    static func quadraticInverse(x)
+        var c = Curve._clamp01(x)
+        var inv = 1.0 - c
+        return 1.0 - inv * inv
+    end
+
+    -- `exponent` > 1 sharpens the curve (biases scores toward 0
+    -- except near x=1); `exponent` < 1 flattens it (biases scores
+    -- toward 1 except near x=0). exponent == 1 is equivalent to
+    -- Curve.linear.
+    static func power(x, exponent)
+        var c = Curve._clamp01(x)
+        var e = exponent or 2.0
+        return pow(c, e)
+    end
+
+    -- A logistic-shaped S-curve centered at `midpoint` (default 0.5)
+    -- with `steepness` controlling how sharp the transition is
+    -- (default 10 -- higher = closer to a hard step function).
+    static func sigmoid(x, midpoint, steepness)
+        var c = Curve._clamp01(x)
+        var mid = midpoint or 0.5
+        var k = steepness or 10.0
+        return 1.0 / (1.0 + exp(-k * (c - mid)))
+    end
+
+    -- A "sweet spot" curve that peaks at 1.0 at `target` and falls
+    -- off linearly to 0 at the edges of [0,1] -- useful for "prefer a
+    -- medium distance, not too close and not too far" style scoring.
+    static func peak(x, target)
+        var c = Curve._clamp01(x)
+        var t = target or 0.5
+        if c <= t then
+            if t <= 0.0 then return 1.0 end
+            return c / t
+        end
+        if t >= 1.0 then return 1.0 end
+        return 1.0 - (c - t) / (1.0 - t)
+    end
+
+    static func constant(x, value)
+        return Curve._clamp01(value or 1.0)
+    end
+end
+
+-- ============================================================
+-- CONSIDERATION -- one scoring input
+-- ============================================================
+
+Class Consideration
+    var name = ""
+    var getter = nil     -- func(context) -> raw number, any range
+    var curveFn = nil     -- func(normalizedInput) -> score in [0,1]
+    var inputMin = 0.0
+    var inputMax = 1.0
+    var weight = 1.0
+
+    -- name: label for debugging (:toString()/introspection).
+    -- getter: func(context) -> raw value (any numeric range).
+    -- curveFn: one of the Curve.* static functions (or any func
+    --   taking a normalized-to-[0,1] value and returning [0,1]).
+    -- inputMin/inputMax: the raw value range that maps to curve input
+    --   0..1 (values outside are clamped, not extrapolated).
+    -- weight: this consideration's influence on the combined score
+    --   (see UtilityAction:score() for how weight is applied).
+    constructor(name, getter, curveFn, inputMin, inputMax, weight)
+        self.name = name or "consideration"
+        self.getter = getter
+        self.curveFn = curveFn or Curve.linear
+        self.inputMin = inputMin ?? 0.0
+        self.inputMax = inputMax ?? 1.0
+        self.weight = weight ?? 1.0
+    end
+
+    -- Normalizes the getter's raw output to [0,1] against
+    -- [inputMin, inputMax], then runs it through the curve. Returns a
+    -- score in [0,1].
+    func evaluate(context)
+        var raw = self.getter(context)
+        var span = self.inputMax - self.inputMin
+        var normalized = 0.0
+        if span != 0.0 then
+            normalized = (raw - self.inputMin) / span
+        end
+        if normalized < 0.0 then normalized = 0.0 end
+        if normalized > 1.0 then normalized = 1.0 end
+        return self.curveFn(normalized)
+    end
+end
+
+-- ============================================================
+-- UTILITYACTION -- a candidate action = a set of Considerations
+-- ============================================================
+
+Class UtilityAction
+    var name = ""
+    var considerations = nil   -- Array of Consideration
+    var baseWeight = 1.0
+    var cooldownSeconds = 0.0
+    var _cooldownRemaining = 0.0
+    var onSelect = nil          -- optional func(context) called when this action wins
+
+    constructor(name, baseWeight, cooldownSeconds)
+        self.name = name or "action"
+        self.considerations = Array()
+        self.baseWeight = baseWeight ?? 1.0
+        self.cooldownSeconds = cooldownSeconds ?? 0.0
+        self._cooldownRemaining = 0.0
+    end
+
+    func addConsideration(c)
+        self.considerations:push(c)
+        return self
+    end
+
+    func onCooldown()
+        return self._cooldownRemaining > 0.0
+    end
+
+    func startCooldown()
+        self._cooldownRemaining = self.cooldownSeconds
+    end
+
+    func tick(dt)
+        if self._cooldownRemaining > 0.0 then
+            self._cooldownRemaining = self._cooldownRemaining - dt
+            if self._cooldownRemaining < 0.0 then self._cooldownRemaining = 0.0 end
+        end
+    end
+
+    -- Combined score for this action against `context`: the geometric
+    -- mean of every consideration's score (so ANY single
+    -- consideration scoring 0 forces the whole action's score to 0 --
+    -- "compensation" between a bad consideration and a good one is
+    -- intentionally NOT allowed, which is the standard utility-AI
+    -- convention and avoids e.g. an enemy 1 meter from a cliff
+    -- somehow still scoring "safe" because its health consideration
+    -- is high), times baseWeight. An action with zero considerations
+    -- always scores baseWeight (a pure fixed-priority fallback).
+    -- Returns 0.0 outright while on cooldown.
+    func score(context)
+        if self:onCooldown() then return 0.0 end
+        var n = self.considerations:len()
+        if n == 0 then return self.baseWeight end
+
+        var product = 1.0
+        var i = 1
+        WHILE i <= n DO
+            var c = self.considerations:get(i)
+            var s = c:evaluate(context)
+            -- geometric mean uses each score raised to 1/n; computed
+            -- via pow() since the available math surface has no
+            -- native nth-root operator for this.
+            product = product * pow(s, 1.0 / n)
+            i += 1
+        END
+        return product * self.baseWeight
+    end
+end
+
+-- ============================================================
+-- UTILITYAI -- the reasoner
+-- ============================================================
+
+Class UtilityAI
+    var actions = nil               -- Array of UtilityAction
+    var lastSelected = nil          -- UtilityAction chosen on the previous evaluate()
+    var hysteresisBonus = 0.0       -- extra score fraction favoring the currently-active action
+
+    constructor(hysteresisBonus)
+        self.actions = Array()
+        self.lastSelected = nil
+        self.hysteresisBonus = hysteresisBonus ?? 0.0
+    end
+
+    func addAction(action)
+        self.actions:push(action)
+        return self
+    end
+
+    -- Advances every registered action's cooldown timer by `dt`
+    -- seconds. Call this once per frame/tick before evaluate().
+    func tick(dt)
+        var i = 1
+        var n = self.actions:len()
+        WHILE i <= n DO
+            self.actions:get(i):tick(dt)
+            i += 1
+        END
+    end
+
+    -- Scores every registered action against `context` and returns
+    -- the highest-scoring one (nil if there are no actions, or every
+    -- action scored exactly 0 -- e.g. all on cooldown). Applies
+    -- `hysteresisBonus` as a multiplicative bonus to whichever action
+    -- was selected last time, so near-tied scores don't cause
+    -- flip-flopping every single evaluation. Starts the winning
+    -- action's cooldown and fires its `onSelect` callback, if any.
+    func evaluate(context)
+        var best = nil
+        var bestScore = 0.0
+        var i = 1
+        var n = self.actions:len()
+        WHILE i <= n DO
+            var action = self.actions:get(i)
+            var s = action:score(context)
+            if action == self.lastSelected then
+                s = s * (1.0 + self.hysteresisBonus)
+            end
+            if s > bestScore then
+                bestScore = s
+                best = action
+            end
+            i += 1
+        END
+
+        if best != nil then
+            self.lastSelected = best
+            best:startCooldown()
+            if best.onSelect != nil then
+                best.onSelect(context)
+            end
+        end
+
+        return best
+    end
+
+    -- Like :evaluate(), but returns an Array() of {action=, score=}
+    -- tables for every registered action, sorted highest-score-first,
+    -- WITHOUT applying hysteresis, starting cooldowns, or firing
+    -- onSelect -- purely for debugging/inspection (e.g. an in-game AI
+    -- debug overlay showing why a decision was made).
+    func rankAll(context)
+        var results = Array()
+        var i = 1
+        var n = self.actions:len()
+        WHILE i <= n DO
+            var action = self.actions:get(i)
+            results:push({action = action, score = action:score(context)})
+            i += 1
+        END
+        results:sort(func(a, b) return a.score > b.score end)
+        return results
+    end
+end
+
+-- ============================================================
+-- SELF-TESTS
+-- ============================================================
+
+func uai_check(label, cond)
+    assert(cond, f"FAILED: {label}")
+    PRINT f"PASS: {label}"
+end
+
+func uai_approx(a, b)
+    return abs(a - b) < 0.01
+end
+
+func uai_run_tests()
+    PRINT "=== ai/utility_ai.lpp self-tests ==="
+
+    -- Test 1: Curve.linear is the identity on [0,1] and clamps outside it
+    uai_check("Curve.linear(0.5) == 0.5", uai_approx(Curve.linear(0.5), 0.5))
+    uai_check("Curve.linear(-1) clamps to 0", Curve.linear(-1.0) == 0.0)
+    uai_check("Curve.linear(2) clamps to 1", Curve.linear(2.0) == 1.0)
+
+    -- Test 2: Curve.inverse flips the input
+    uai_check("Curve.inverse(0.2) == 0.8", uai_approx(Curve.inverse(0.2), 0.8))
+
+    -- Test 3: Curve.quadratic is below linear in the middle of the range
+    uai_check("Curve.quadratic(0.5) < Curve.linear(0.5)",
+        Curve.quadratic(0.5) < Curve.linear(0.5))
+
+    -- Test 4: Curve.quadraticInverse is above linear in the middle
+    uai_check("Curve.quadraticInverse(0.5) > Curve.linear(0.5) is false at exactly 0.5 (symmetric point)",
+        uai_approx(Curve.quadraticInverse(0.5), 0.75))
+
+    -- Test 5: Curve.power with exponent 1 matches linear
+    uai_check("Curve.power(x, 1) matches Curve.linear(x)",
+        uai_approx(Curve.power(0.37, 1.0), Curve.linear(0.37)))
+
+    -- Test 6: Curve.sigmoid crosses ~0.5 at its midpoint
+    uai_check("Curve.sigmoid at its own midpoint is ~0.5",
+        uai_approx(Curve.sigmoid(0.5, 0.5, 10.0), 0.5))
+
+    -- Test 7: Curve.peak scores 1.0 exactly at the target
+    uai_check("Curve.peak(target, target) == 1.0",
+        uai_approx(Curve.peak(0.4, 0.4), 1.0))
+    uai_check("Curve.peak falls off away from the target",
+        Curve.peak(0.0, 0.4) < Curve.peak(0.4, 0.4))
+
+    -- Test 8: Consideration normalizes and applies its curve correctly
+    var healthCons = Consideration(
+        "lowHealthUrgency",
+        func(ctx) return ctx.hp end,
+        Curve.inverse,
+        0.0, 100.0, 1.0
+    )
+    var ctxFullHp = {hp = 100.0}
+    var ctxZeroHp = {hp = 0.0}
+    uai_check("Consideration scores 0 at full HP (inverse curve)",
+        uai_approx(healthCons:evaluate(ctxFullHp), 0.0))
+    uai_check("Consideration scores 1 at zero HP (inverse curve)",
+        uai_approx(healthCons:evaluate(ctxZeroHp), 1.0))
+
+    -- Test 9: an action with no considerations always scores baseWeight
+    var trivialAction = UtilityAction("idle", 0.3)
+    uai_check("a consideration-less action scores its baseWeight",
+        uai_approx(trivialAction:score({}), 0.3))
+
+    -- Test 10: geometric-mean scoring -- one zero consideration zeroes the whole action
+    var comboAction = UtilityAction("attack", 1.0)
+    comboAction:addConsideration(Consideration("always1", func(ctx) return 1.0 end, Curve.linear, 0.0, 1.0))
+    comboAction:addConsideration(Consideration("always0", func(ctx) return 0.0 end, Curve.linear, 0.0, 1.0))
+    uai_check("one zero-scoring consideration zeroes the whole action's score",
+        comboAction:score({}) == 0.0)
+
+    -- Test 11: geometric-mean scoring -- two identical mid-scores combine to the same mid-score
+    var evenAction = UtilityAction("even", 1.0)
+    evenAction:addConsideration(Consideration("half1", func(ctx) return 0.5 end, Curve.linear, 0.0, 1.0))
+    evenAction:addConsideration(Consideration("half2", func(ctx) return 0.5 end, Curve.linear, 0.0, 1.0))
+    uai_check("geometric mean of two identical 0.5 scores is 0.5",
+        uai_approx(evenAction:score({}), 0.5))
+
+    -- Test 12: UtilityAI picks the highest-scoring action
+    var brain = UtilityAI(0.0)
+    var fleeAction = UtilityAction("flee", 1.0)
+    fleeAction:addConsideration(Consideration("dangerHigh", func(ctx) return ctx.danger end, Curve.linear, 0.0, 1.0))
+    var restAction = UtilityAction("rest", 1.0)
+    restAction:addConsideration(Consideration("dangerLow", func(ctx) return ctx.danger end, Curve.inverse, 0.0, 1.0))
+    brain:addAction(fleeAction)
+    brain:addAction(restAction)
+
+    var dangerousCtx = {danger = 0.9}
+    var chosen1 = brain:evaluate(dangerousCtx)
+    uai_check("high-danger context selects the flee action",
+        chosen1.name == "flee")
+
+    var safeCtx = {danger = 0.05}
+    var brain2 = UtilityAI(0.0)
+    brain2:addAction(UtilityAction("flee2", 1.0):addConsideration(
+        Consideration("danger", func(ctx) return ctx.danger end, Curve.linear, 0.0, 1.0)))
+    brain2:addAction(UtilityAction("rest2", 1.0):addConsideration(
+        Consideration("safety", func(ctx) return ctx.danger end, Curve.inverse, 0.0, 1.0)))
+    var chosen2 = brain2:evaluate(safeCtx)
+    uai_check("low-danger context selects the rest action",
+        chosen2.name == "rest2")
+
+    -- Test 13: cooldown makes an action unselectable until it elapses
+    var brain3 = UtilityAI(0.0)
+    var burstAction = UtilityAction("burst", 1.0, 2.0)  -- 2 second cooldown
+    var waitAction = UtilityAction("wait", 0.1)          -- always available, low priority
+    brain3:addAction(burstAction)
+    brain3:addAction(waitAction)
+    var pick1 = brain3:evaluate({})
+    uai_check("burst action is chosen the first time (higher baseWeight)",
+        pick1.name == "burst")
+    var pick2 = brain3:evaluate({})
+    uai_check("burst action is on cooldown immediately after being selected",
+        burstAction:onCooldown())
+    uai_check("wait action is chosen while burst is on cooldown",
+        pick2.name == "wait")
+    brain3:tick(2.5)  -- advance past the 2s cooldown
+    uai_check("burst action is off cooldown after enough time passes",
+        not burstAction:onCooldown())
+    var pick3 = brain3:evaluate({})
+    uai_check("burst action is chosen again once its cooldown has elapsed",
+        pick3.name == "burst")
+
+    -- Test 14: hysteresis favors the previously-selected action on a near-tie
+    var brain4 = UtilityAI(0.5)  -- 50% bonus for the incumbent action
+    var actionA = UtilityAction("A", 1.0)
+    var actionB = UtilityAction("B", 1.01)  -- barely higher base score
+    brain4:addAction(actionA)
+    brain4:addAction(actionB)
+    var firstPick = brain4:evaluate({})
+    uai_check("without an incumbent yet, the marginally higher-scoring action wins",
+        firstPick.name == "B")
+    -- B just got selected (and is now on cooldown=0 so still eligible);
+    -- re-run immediately -- hysteresis should keep B winning even
+    -- though A's raw score is close.
+    var secondPick = brain4:evaluate({})
+    uai_check("hysteresis keeps the incumbent action selected on a near-tie",
+        secondPick.name == "B")
+
+    -- Test 15: rankAll returns every action sorted best-first, without side effects
+    var brain5 = UtilityAI(0.0)
+    var lowAction = UtilityAction("low", 0.2)
+    var midAction = UtilityAction("mid", 0.5)
+    var highAction = UtilityAction("high", 0.9)
+    brain5:addAction(lowAction)
+    brain5:addAction(highAction)
+    brain5:addAction(midAction)
+    var ranked = brain5:rankAll({})
+    uai_check("rankAll returns all 3 actions", ranked:len() == 3)
+    uai_check("rankAll sorts best-first", ranked:get(1).action.name == "high")
+    uai_check("rankAll sorts worst-last", ranked:get(3).action.name == "low")
+    uai_check("rankAll does not start any cooldowns (side-effect-free)",
+        not highAction:onCooldown())
+
+    PRINT "=== All ai/utility_ai.lpp tests passed ==="
+end
+
+if __MAIN__ then uai_run_tests() end
