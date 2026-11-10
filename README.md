@@ -1,7 +1,7 @@
 # Lua++
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0--beta.1-ff69b4?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-0.1.0--beta.2-ff69b4?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license">
   <img src="https://img.shields.io/badge/backend-LuaJIT%202.1-8a2be2?style=flat-square" alt="LuaJIT">
   <img src="https://img.shields.io/badge/stdlib-included-success?style=flat-square" alt="stdlib">
@@ -82,6 +82,10 @@ adds up the numbers 1 to 1,000,000.
 
 ```bash
 build/lua++ run benchmarks/loop.lpp
+```
+
+<!-- doctest: skip: about 3 s on a PC and much longer on a phone; the table below states its time -->
+```bash
 build/lppdb interp benchmarks/loop.lpp
 ```
 
@@ -162,6 +166,10 @@ been run on Linux x86-64 only.
 `src/libraries/` and fails if one stops running. 23 of them call `assert()`
 to check their own logic; the others show only that they compile and run.
 Bugs in code that no test reaches are expected.
+
+## How it is tested
+
+The compiler is checked by things that do not depend on anyone's word: unit and golden tests, an AddressSanitizer and UBSan sweep, a mutation check of the tests themselves (it injects bugs into the compiler and counts the ones the tests catch), a comparison with the previous build on thousands of programs, and documentation that is run as a test (`tests/integration/run_docs.sh`). They still miss things. [`HALL_OF_BUGS.md`](HALL_OF_BUGS.md) lists the bugs they missed, and [`CHALLENGE.md`](CHALLENGE.md) is how to find the next one.
 
 ## Contributing
 

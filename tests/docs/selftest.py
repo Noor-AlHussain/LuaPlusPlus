@@ -13,7 +13,8 @@ The unmodified copy must pass all three first (the baseline), or a red check wou
 "kill" every mutant. Every mutant names the text it replaces; that text must occur
 exactly once, so a mutant cannot rot silently when the page it breaks is rewritten.
 
-usage: selftest.py LUAPP LPPDB [ID-SUBSTRING ...]   (give ids to run only those)
+usage: selftest.py LUAPP LPPDB [--show] [ID-SUBSTRING ...]   (give ids to run only those;
+       --show prints what the check said about each broken copy: the way to watch the docs fail)
 exit:  0 if the baseline is green and every mutant was killed
 """
 import os
@@ -23,8 +24,10 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+VER = open(os.path.join(ROOT, 'VERSION'), encoding='utf-8').read().strip()      # the version under test
 
-COPY = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'KNOWN_LIMITATIONS.md', 'CHANGELOG.md', 'LICENSE', 'VERSION',
+COPY = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'KNOWN_LIMITATIONS.md', 'CHALLENGE.md', 'HALL_OF_BUGS.md',
+        'CHANGELOG.md', 'LICENSE', 'VERSION',
         'CMakeLists.txt', 'Makefile', 'docs', 'examples', 'scripts', 'benchmarks', 'src/version.h',
         'src/interpreter/README.md', 'luajit/lib/README.md', 'src/libraries',
         'tests/docs/doctest.py', 'tests/integration/run_versions.sh',
@@ -64,9 +67,9 @@ MUTANTS = [
  ('docs:the-legacy-error-text-comes-back', 'docs', 'CONTRIBUTING.md',
   '## License', 'Parse Error [Line 2:1]: expected expression\n\n## License'),
  ('versions:version-changed-without-regenerating', 'versions', 'VERSION',
-  '0.1.0-beta.1', '0.1.0-beta.2'),
+  VER, '9.9.9'),
  ('versions:the-readme-badge-is-stale', 'versions', 'README.md',
-  'badge/version-0.1.0--beta.1-', 'badge/version-1.12.17-'),
+  'badge/version-%s-' % VER.replace('-', '--'), 'badge/version-1.12.17-'),
  ('versions:cmake-says-another-version', 'versions', 'CMakeLists.txt',
   'VERSION 0.1.0\n', 'VERSION 0.2.0\n'),
  ('versions:a-stray-number-in-the-docs', 'versions', 'CONTRIBUTING.md',
@@ -104,6 +107,7 @@ def run_check(kind, d, luapp, lppdb):
     else:
         cmd = ['bash', 'tests/integration/run_examples.sh', luapp, lppdb]
     r = subprocess.run(cmd, cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
+    run_check.last = r.stdout.decode('utf-8', 'replace')
     return r.returncode
 
 
@@ -112,7 +116,8 @@ def main():
         print(__doc__)
         return 2
     luapp, lppdb = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-    only = sys.argv[3:]
+    show = '--show' in sys.argv[3:]
+    only = [a for a in sys.argv[3:] if a != '--show']
 
     d = make_tree()
     try:
@@ -152,6 +157,9 @@ def main():
             rc = run_check(kind, d, lp, lppdb)
         finally:
             shutil.rmtree(d, ignore_errors=True)
+        if show:
+            tail = [l for l in run_check.last.rstrip().split('\n') if l.strip()][-6:]
+            print('\n'.join('      | ' + l for l in tail))
         if rc != 0:
             killed += 1
             print('  KILLED    %-52s by %s' % (mid, kind))

@@ -3,3 +3,5 @@ build-debug/
 /lua++
 /lppdb
 *.o
+__pycache__/
+luajit/src/libluajit.a

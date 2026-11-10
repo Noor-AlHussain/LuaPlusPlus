@@ -42,7 +42,7 @@ grep -qF "badge/version-$enc-" README.md && ok "the README badge shows $VER" \
 
 # 5
 strays=$(grep -rnoIE '\b[0-9]+(\.[0-9]+){2,}(-[A-Za-z0-9.]+)?\b' \
-            README.md CONTRIBUTING.md SECURITY.md KNOWN_LIMITATIONS.md docs src tests scripts \
+            README.md CONTRIBUTING.md SECURITY.md KNOWN_LIMITATIONS.md CHALLENGE.md HALL_OF_BUGS.md docs src tests scripts \
             Makefile CMakeLists.txt luajit/lib/README.md luajit/src/luapp_bridge.h examples benchmarks 2> /dev/null \
          | grep -v '^tests/golden/cases/\|^tests/examples/\|^tests/integration/run_luajit_build.sh:\|^scripts/gen_version.sh:\|^tests/integration/run_versions.sh:\|^tests/docs/selftest.py:' \
          | awk -F: -v ver="$VER" -v core="$core" '{ t = $3; base = t; sub(/-.*/, "", base); if (split(base, parts, ".") != 3) next;

@@ -152,13 +152,15 @@ if(TARGET lppdb)
         NAME version_checks
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/run_versions.sh $<TARGET_FILE:lua++> $<TARGET_FILE:lppdb>
     )
-    set_tests_properties(version_checks PROPERTIES TIMEOUT 60)
+    set_tests_properties(version_checks PROPERTIES TIMEOUT 120)
     # Does each documentation check go red when it should? (breaks a copy, expects a failure)
     add_test(
         NAME docs_selftest
         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/docs/selftest.py $<TARGET_FILE:lua++> $<TARGET_FILE:lppdb>
     )
-    set_tests_properties(docs_selftest PROPERTIES TIMEOUT 240)
+    # Slow on purpose (it runs the doc check on 24 broken copies; minutes on a phone): skip it with
+    # `ctest -LE slow`.
+    set_tests_properties(docs_selftest PROPERTIES TIMEOUT 1800 LABELS slow)
 endif()
 
 # --- The shipped examples work (Part 25 / consistency pass) -----------
@@ -169,7 +171,7 @@ if(TARGET lppdb)
         NAME examples_checks
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/run_examples.sh $<TARGET_FILE:lua++> $<TARGET_FILE:lppdb>
     )
-    set_tests_properties(examples_checks PROPERTIES TIMEOUT 60)
+    set_tests_properties(examples_checks PROPERTIES TIMEOUT 120)
 endif()
 
 # --- The docs tell the truth (Part 25 / consistency pass) -------------
@@ -180,7 +182,7 @@ if(TARGET lppdb)
         NAME docs_checks
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/run_docs.sh $<TARGET_FILE:lua++> $<TARGET_FILE:lppdb>
     )
-    set_tests_properties(docs_checks PROPERTIES TIMEOUT 120)
+    set_tests_properties(docs_checks PROPERTIES TIMEOUT 300)
 endif()
 
 # ─── Sanitizer sweep (opt-in) ──────────────────────────────────────

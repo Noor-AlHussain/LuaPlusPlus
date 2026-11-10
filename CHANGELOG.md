@@ -2,7 +2,7 @@
 
 All notable changes to Lua++ are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The first public
-release will be `0.1.0-beta.1`. The version lives in the file
+release was `0.1.0-beta.1`. The version lives in the file
 [`VERSION`](VERSION), and every other place that shows it is generated from
 that file or checked against it (`tests/integration/run_versions.sh`).
 The entries below `[Unreleased]` use the project's earlier internal
@@ -11,6 +11,35 @@ released: the number of a part says nothing about stability, and 1.x is not
 a promise the project makes yet.
 
 ## [Unreleased]
+
+## [0.1.0-beta.2] -- 2026-11-05
+
+The first public tag was `0.1.0-beta.1`. This update fixes two bugs that gave a wrong answer without any
+message (B-043 and B-044, described under "Part 25 checkpoint 6" below), which any copy of the first beta
+cut before 5 November 2026 still contains. It also adds the challenge and the hall of bugs, and a README
+paragraph on how the project is tested.
+
+### Added (0.1.0-beta.2 -- launch material and a faster docs check)
+
+- **`CHALLENGE.md`, `HALL_OF_BUGS.md` and `scripts/diverge.sh`.** The challenge asks readers to find a
+  program on which `lua++ run` and `lppdb interp` disagree (or one that `lppdb check` accepts and LuaJIT
+  refuses, or one that crashes a tool); `scripts/diverge.sh prog.lpp` runs both and exits 1 if they differ.
+  The hall of bugs lists what got past the tests (B-043, B-044, B-013, B-036/B-037, and the documentation
+  that said things that were not true), what caught each, and what pins it now. Both pages are run by the
+  docs check, so their examples cannot rot.
+- **New finding B-045.** `lppdb interp` cannot index an array literal: `t[1]` is nil there (`#t` and
+  `FOR ... IN` work), and the JIT prints 10. Listed in `KNOWN_LIMITATIONS.md` with a repro and in the
+  challenge's list of known divergences, next to `PRINT nil + 1`, static members and dot-calls.
+- **README: "How it is tested".** A short paragraph on the checks that do not depend on anyone's word (tests,
+  sanitizers, a mutation check of the tests, a comparison with the previous build, documentation run as a test),
+  with links to the hall of bugs and the challenge.
+- **Fixed: the docs check was slow enough to time out `make test` on a phone.** The doctest ran
+  `lppdb interp benchmarks/loop.lpp` (about 3 s on a PC) every time, and the self-test runs the doctest
+  a dozen times. The README still shows the command, and the doctest skips it. CTest timeouts went up
+  (docs 300 s, examples 120 s, versions 120 s), and the self-test carries the label `slow` (timeout
+  1,800 s): `ctest -LE slow` skips it.
+- **Version `0.1.0-beta.2`.** Generated from `VERSION` as before; `tests/docs/selftest.py` now reads the
+  version it breaks from that file instead of spelling it out.
 
 ### Changed (Part 25 checkpoint 6 -- launch Step 1, the consistency pass, first half: the docs tell the truth, one version, one error text)
 

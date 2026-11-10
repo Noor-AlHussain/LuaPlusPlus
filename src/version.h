@@ -3,10 +3,10 @@
 #ifndef LUAPP_VERSION_H
 #define LUAPP_VERSION_H
 
-#define LUAPP_VERSION        "0.1.0-beta.1"
+#define LUAPP_VERSION        "0.1.0-beta.2"
 #define LUAPP_VERSION_MAJOR  0
 #define LUAPP_VERSION_MINOR  1
 #define LUAPP_VERSION_PATCH  0
-#define LUAPP_VERSION_PRE    "beta.1"
+#define LUAPP_VERSION_PRE    "beta.2"
 
 #endif /* LUAPP_VERSION_H */

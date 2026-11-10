@@ -98,7 +98,7 @@ def scratch(luapp, lppdb):
     os.makedirs(os.path.join(d, 'build'))
     os.symlink(luapp, os.path.join(d, 'build', 'lua++'))
     os.symlink(lppdb, os.path.join(d, 'build', 'lppdb'))
-    for name in ('examples', 'benchmarks'):
+    for name in ('examples', 'benchmarks', 'scripts'):
         if os.path.isdir(os.path.join(ROOT, name)):
             os.symlink(os.path.join(ROOT, name), os.path.join(d, name))
     return d
@@ -166,7 +166,7 @@ def bash_block(b, d, r):
             continue
         head = argv[0]
         shown = ' '.join(shlex.quote(a) for a in argv)
-        if head in ('build/lua++', 'build/lppdb'):
+        if head in ('build/lua++', 'build/lppdb', 'scripts/diverge.sh'):
             if argv == ['build/lua++']:
                 rc, out = run(argv, d, stdin='exit\n')          # the REPL: leave at once
             else:
@@ -413,7 +413,8 @@ def main():
         print(__doc__)
         return 2
     luapp, lppdb = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-    root_pages = [p for p in ('README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'KNOWN_LIMITATIONS.md')
+    root_pages = [p for p in ('README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'KNOWN_LIMITATIONS.md',
+                              'CHALLENGE.md', 'HALL_OF_BUGS.md')
                   if os.path.exists(os.path.join(ROOT, p))]
     docs = root_pages + sorted(os.path.join('docs', os.path.basename(p))
                                for p in glob.glob(os.path.join(ROOT, 'docs', '*.md')))
