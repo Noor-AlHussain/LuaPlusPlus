@@ -157,7 +157,7 @@ A file that does not compile prints its error and `emit` exits 1, like `run`.
 `lppdb` is the checker and debugger: its own program, with no LuaJIT in it.
 
 ```bash
-build/lppdb check hello.lpp                 # every error, as text; exit 0 clean, 1 errors, 2 trouble
+build/lppdb check hello.lpp                 # the errors it finds, as text; exit 0 clean, 1 errors, 2 trouble
 build/lppdb check --max-errors=5 hello.lpp  # show at most 5 (the default is 50; 1 stops at the first)
 build/lppdb check --format=json hello.lpp   # one lppdiag/1 document
 build/lppdb check --format=sarif hello.lpp  # one SARIF 2.1.0 document
@@ -175,7 +175,7 @@ the help of one command (`lppdb help check` lists the options of `check`).
 
 `check` does not stop at the first mistake: after an error the parser skips to the
 next statement (or past the broken `if`/`while`/... it was in) and goes on, so one
-run lists everything. `lua++` itself still stops at the first error.
+run lists the errors it finds. `lua++` itself still stops at the first error.
 
 `interp` is the oracle the LuaJIT backend is tested against, not a runtime to
 build programs on; see [`src/interpreter/README.md`](../src/interpreter/README.md).

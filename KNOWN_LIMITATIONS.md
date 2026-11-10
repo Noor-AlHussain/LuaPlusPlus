@@ -229,6 +229,38 @@ The warnings that `lua++` prints while it compiles (the "expression discarded"
 one above) are not part of `check`, so a file can be clean for `check` and
 still warn when `lua++` compiles it.
 
+<!-- finding: B-046 -->
+### After an error, a stray `end` right behind it is not reported
+
+After an error `check` skips to the next statement and goes on. A stray `end`
+right after the broken statement is skipped with it, so `check` reports one
+error where there are two; the second shows up on the next run, once the first
+is fixed. The same goes for a second error inside the same statement.
+
+<!-- doctest: error -->
+```lpp
+-- two.lpp
+var = 5
+end
+```
+
+<!-- doctest: exit 1, contains "two.lpp:2:5" -->
+```bash
+build/lppdb check two.lpp
+```
+
+<!-- doctest: error -->
+```lpp
+-- one.lpp
+var x = 5
+end
+```
+
+<!-- doctest: exit 1, contains "one.lpp:3:1" -->
+```bash
+build/lppdb check one.lpp
+```
+
 <!-- finding: B-026 -->
 ### An error at the end of a file is reported one line too far
 
@@ -303,6 +335,24 @@ $ lua++ run statics.lpp
 <!-- doctest: exit 1, contains "cannot set field 'total' on non-table value" -->
 ```bash
 build/lppdb interp statics.lpp
+```
+
+The interpreter also cannot index an array literal: `t[1]` is nil there, although `#t` and `FOR ... IN` work.
+
+```lpp
+-- indexing.lpp
+var t = { 10, 20, 30 }
+PRINT t[1]
+```
+
+```
+$ lua++ run indexing.lpp
+10
+```
+
+```
+$ lppdb interp indexing.lpp
+nil
 ```
 
 <!-- finding: B-032 -->

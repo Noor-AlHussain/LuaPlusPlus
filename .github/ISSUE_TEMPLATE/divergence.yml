@@ -1,0 +1,33 @@
+name: Divergence
+description: Two backends disagree, check and lua++ disagree, or a tool crashes
+title: "Divergence: "
+labels: ["divergence"]
+body:
+  - type: textarea
+    id: program
+    attributes:
+      label: The program
+      description: The smallest .lpp file that shows it.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What each tool printed
+      description: Paste the output of scripts/diverge.sh prog.lpp (or of lppdb check and lua++ emit).
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The first line of lua++ version.
+    validations:
+      required: true
+  - type: input
+    id: handle
+    attributes:
+      label: Name or handle for HALL_OF_BUGS.md
+      description: Optional.

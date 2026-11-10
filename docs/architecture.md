@@ -66,7 +66,7 @@ The parser can recover from an error (`parser_set_recovery`, off unless asked):
 the statement that failed is abandoned and tokens are skipped to the next place a
 statement can start (or, when the error was inside something closed by `end` --
 a broken `if` header -- to that construct's `end`), then parsing resumes, so one
-run reports every mistake. `lppdb check` switches it on; `lua++` never does and
+run reports the errors it finds. `lppdb check` switches it on; `lua++` never does and
 stops at the first error as before. Errors raised while unwinding are echoes of
 the root cause and are not reported, nor is an error at or before the position of
 the last one. `tests/lppdb/measure_recovery.py` measures it on seeded mutants (the
