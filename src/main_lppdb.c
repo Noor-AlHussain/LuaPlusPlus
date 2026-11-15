@@ -2,11 +2,11 @@
 ** lppdb -- the Lua++ checker and debugger (command-line driver)
 ** Copyright (c) 2025-2026 Noor AlHussain -- MIT License
 **
-** Part 25 checkpoint 4 / L0.3. lppdb is its own binary (decision 10), NOT a
-** subcommand of lua++: lua++ stays the product (compile + run on LuaJIT) and
-** lppdb is the tool you point at a program to find out what is wrong with it.
-** The tree-walk interpreter moved here from lua++ (decision 1): it is the
-** test and debug oracle, not a user-facing runtime.
+** lppdb is its own binary, NOT a subcommand of lua++: lua++ stays the
+** product (compile + run on LuaJIT) and lppdb is the tool you point at a
+** program to find out what is wrong with it. The tree-walk interpreter
+** moved here from lua++: it is the test and debug oracle, not a
+** user-facing runtime.
 **
 **   lppdb check [--format=human|json|sarif] [--max-errors=N] <file.lpp>
 **   lppdb interp [<file.lpp> | -e <code>]

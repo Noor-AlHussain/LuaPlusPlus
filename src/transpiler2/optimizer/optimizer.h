@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/optimizer/optimizer.h
-** Lua++ Professional Transpiler v2 — Optimizer
+** Lua++ transpiler2 — Optimizer
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 

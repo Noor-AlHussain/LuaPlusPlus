@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/core/transpiler_core.h
-** Lua++ Professional Transpiler v2 — Core Types & Context
+** Lua++ transpiler2 — Core Types & Context
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** The TranspilerCtx is the central object passed to every

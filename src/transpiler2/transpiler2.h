@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/transpiler2.h
-** Lua++ Professional Transpiler v2 — Public API
+** Lua++ transpiler2 — Public API
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** This is the ONLY header external code needs to include.

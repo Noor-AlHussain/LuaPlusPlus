@@ -2,7 +2,7 @@
 ** Lua++ Interpreter Header
 ** Copyright (c) 2025-2026 Noor AlHussain -- MIT License
 **
-** Part 03 -- Interpreter Core + OOP Engine
+** Interpreter Core + OOP Engine
 **
 ** Lua++ is a game framework language built on LuaJIT.
 ** Target: Full game engine API compatibility.

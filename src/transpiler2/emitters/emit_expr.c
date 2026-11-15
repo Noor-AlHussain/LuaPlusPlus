@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/emitters/emit_expr.c
-** Lua++ Professional Transpiler v2 — Expression Emitter
+** Lua++ transpiler2 — Expression Emitter
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** Converts every Lua++ expression AST node into clean Lua code.
@@ -123,7 +123,7 @@ void emit_string(TranspilerCtx *ctx, ASTNode *node) {
 ** (The statement forms `require("x")` / `import "x"` go through
 ** emit_import() in emit_func.c, which also declares the local.)
 **
-** Until Part 23 this kind had no case in emit_expr()'s dispatcher, so
+** This kind used to have no case in emit_expr()'s dispatcher, so
 ** it fell into the `default:` branch: a warning that is only printed
 ** with --verbose, plus a literal `nil`. `var ffi = require("ffi")`
 ** silently compiled to `local ffi = nil` and failed later with
@@ -495,7 +495,7 @@ void emit_ternary(TranspilerCtx *ctx, ASTNode *node) {
     ** Otherwise this idiom is wrong: `cond and (a)` itself becomes
     ** falsy whenever `a`'s runtime value is, so `or (b)` silently
     ** kicks in even though `cond` was true (`c ? false : 5` gave `5`,
-    ** not `false` -- Part 23's finding 4, fixed Part 24 checkpoint 6).
+    ** not `false`).
     **
     ** The safe path is a real `if`/`then`/`else`, wrapped as an
     ** immediately-invoked function so it still works as a plain
@@ -506,7 +506,7 @@ void emit_ternary(TranspilerCtx *ctx, ASTNode *node) {
     ** which this transpiler doesn't have; building one is a bigger
     ** change than this fix, and wasn't attempted here. Measured
     ** against the alternatives (always-safe vs. this hybrid vs.
-    ** leaving the bug) in CHANGELOG.md, Part 24 checkpoint 6.
+    ** leaving the bug) in CHANGELOG.md (the ternary entry).
     ** Correct either way: exactly one branch ever runs (matches the
     ** tree-walk interpreter's own NODE_TERNARY case), never both.
     */

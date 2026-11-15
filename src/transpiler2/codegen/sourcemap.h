@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/codegen/sourcemap.h
-** Lua++ Professional Transpiler v2 — Source Map
+** Lua++ transpiler2 — Source Map
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** Maps Lua output line numbers back to .lpp source lines.

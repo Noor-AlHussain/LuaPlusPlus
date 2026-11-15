@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/emitters/emit_expr.h
-** Lua++ Professional Transpiler v2 — Expression Emitter
+** Lua++ transpiler2 — Expression Emitter
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 

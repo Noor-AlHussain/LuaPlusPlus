@@ -1,7 +1,7 @@
 /*
 ** src/transpiler2/emitters/emit_class.h
 ** src/transpiler2/emitters/emit_class.c
-** Lua++ Professional Transpiler v2 — Class / OOP Emitter
+** Lua++ transpiler2 — Class / OOP Emitter
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** Converts Lua++ OOP syntax to clean Lua metatables:

@@ -1,15 +1,13 @@
 /*
 ** Lua++ Lexer Implementation
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
-**
-** الجزء 01 — Lexer كامل
 */
 
 #include "lexer.h"
 
 /* ============================================================
-   KEYWORD TABLE — كل الكلمات المفتاحية
-   المقارنة دائما بعد تحويل للحروف الصغيرة
+   KEYWORD TABLE — all keywords
+   Comparison is always done after converting to lowercase.
    ============================================================ */
 static Keyword kw_table[] = {
     {"class",       TK_CLASS},
@@ -70,7 +68,7 @@ static Keyword kw_table[] = {
 };
 
 /* ============================================================
-   TOKEN NAMES — للـ debug والـ error messages
+   TOKEN NAMES — used by debug output and error messages
    ============================================================ */
 static const char *tk_names[] = {
     /* literals */

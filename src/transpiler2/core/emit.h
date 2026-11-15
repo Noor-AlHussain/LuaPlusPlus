@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/core/emit.h
-** Lua++ Professional Transpiler v2 — Output Emit Buffer
+** Lua++ transpiler2 — Output Emit Buffer
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** EmitBuffer: a growable string buffer with indentation

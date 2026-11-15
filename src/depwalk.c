@@ -126,7 +126,7 @@ static int depwalk_modname_to_relpath(const char *modname,
 ** header comment on why resolution isn't per-file), then, if not
 ** found there, under each directory listed in the LUAPP_PATH
 ** environment variable (colon-separated, checked in the order given,
-** first match wins -- Part 24 checkpoint 7, so the 53 shipped
+** first match wins, so the 53 shipped
 ** src/libraries/ files, and any other shared modules, can be
 ** `import`ed from a project that isn't sitting right next to them).
 ** Fills out_path and returns 1 on the first match; returns 0 if
@@ -239,7 +239,7 @@ char *luapp_resolve_dependencies(const char *entry_file, Node *entry_ast,
         ** LUAPP_PATH: NOT an error. The name may be a LuaJIT built-in
         ** (ffi, bit, jit, string.buffer), a plain .lua file, or a C
         ** module -- all of which Lua's own require() finds at run
-        ** time. (Treating this as fatal, as Part 22 first did, made
+        ** time. (Treating this as fatal, as the first version did, made
         ** `require("ffi")` and `import "bit"` unusable.) A name that
         ** genuinely resolves to nothing fails at run time with Lua's
         ** standard "module 'x' not found" error, which lists every

@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/optimizer/optimizer.c
-** Lua++ Professional Transpiler v2 — AST Optimizer
+** Lua++ transpiler2 — AST Optimizer
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** Optimization passes applied before code generation:

@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/emitters/emit_stmt.c
-** Lua++ Professional Transpiler v2 — Statement Emitter
+** Lua++ transpiler2 — Statement Emitter
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** Converts every Lua++ statement AST node into clean Lua.
@@ -154,7 +154,7 @@ void emit_stmt(TranspilerCtx *ctx, ASTNode *node) {
             ** *side-effecting* non-call expression (e.g. a ternary or
             ** pipeline whose branches call functions) used this way
             ** would have its side effects silently dropped too. Not
-            ** fixed here -- see CHANGELOG.md Part 24 checkpoint 3. */
+            ** fixed here -- see CHANGELOG.md. */
             ctx_warn(ctx, node, "unhandled statement kind '%s' -- expression discarded, no code generated for it",
                      node_type_name(node->type));
             break;

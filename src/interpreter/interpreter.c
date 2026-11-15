@@ -2,7 +2,7 @@
 ** Lua++ Interpreter Implementation
 ** Copyright (c) 2025-2026 Noor AlHussain -- MIT License
 **
-** Part 03 -- Interpreter Core + OOP Engine
+** Interpreter Core + OOP Engine
 **
 ** Full game framework interpreter:
 **   - OOP: Class, Inheritance, self, super, static

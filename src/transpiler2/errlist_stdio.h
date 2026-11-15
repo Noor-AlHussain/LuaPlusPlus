@@ -6,8 +6,8 @@
 ** static inline functions on purpose: it adds no object to any build list,
 ** and the compile-pipeline objects (which never include it) keep zero
 ** I/O imports -- tests/integration/run_purity.sh checks that with `nm -u`.
-** Before Part 25 checkpoint 2 this lived in transpiler_core.c, so the code
-** generator itself wrote to stderr.
+** It used to live in transpiler_core.c, so the code generator itself
+** wrote to stderr.
 */
 #ifndef LUAPP_ERRLIST_STDIO_H
 #define LUAPP_ERRLIST_STDIO_H

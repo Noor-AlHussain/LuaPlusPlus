@@ -1,11 +1,10 @@
 /*
 ** Lua++ Parser Implementation
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
-** الجزء 02 — Parser كامل
 **
-** يبني AST كامل من tokens الـ Lexer
-** يدعم: OOP, Pattern Matching, Pipeline,
-**        Null Safety, F-strings, Events
+** Builds the complete AST from the lexer's tokens.
+** Supports: OOP, Pattern Matching, Pipeline,
+**           Null Safety, F-strings, Events
 */
 
 #include "parser.h"
@@ -114,8 +113,8 @@ void node_print(Node *n, int indent) {
 #endif
 
 /* Record a diagnostic. Every one goes to the bounded sink; the FIRST also
-** becomes the text parser_get_error() returns (unchanged since Part 19:
-** head line, the source line, a caret). The rendering lives in diag.c. */
+** becomes the text parser_get_error() returns (format unchanged: head
+** line, the source line, a caret). The rendering lives in diag.c. */
 static void p_emit(Parser *p, const LppDiag *d) {
     if (!p->diags) p->diags = lpp_sink_new(64);
     lpp_sink_emit(p->diags, d);               /* full or out of memory: counted, never fatal */
@@ -765,8 +764,8 @@ SPAN_WRAP(p_primary) {
         ** expression (`{ 1, 2 in(t)`, a `var` where the `}` should be) p_expr()
         ** reports the error WITHOUT consuming anything, and this loop used to
         ** go round forever allocating one field node per turn until the
-        ** machine ran out of memory. Found by mutation testing (Part 25
-        ** checkpoint 2): 16 of 2500 seeded mutants did exactly that. */
+        ** machine ran out of memory. Found by mutation testing: 16 of
+        ** 2500 seeded mutants did exactly that. */
         while (!p_check(p, TK_RBRACE) && !p_at_end(p) && !p->panic) {
             Node *field = nd(NODE_TABLE_FIELD, p->cur);
             /* key = value  OR  value
@@ -819,8 +818,8 @@ SPAN_WRAP(p_primary) {
         ** followed by a PRINT statement on the next line was swallowed:
         **     var h = (a*a + b*b)
         **     PRINT h
-        ** compiled to `local h = nil` and dropped the PRINT (found in Part 24 --
-        ** it is also why `c ? (a) : (b)` followed by a PRINT lost that PRINT). */
+        ** compiled to `local h = nil` and dropped the PRINT (it is also why
+        ** `c ? (a) : (b)` followed by a PRINT lost that PRINT). */
         if (p_check(p, TK_RPAREN) && p_peek_is(p, TK_PRINT) &&
             p->cur->line == p->pk->line) {
             p_advance(p); /* ) */
@@ -981,7 +980,7 @@ SPAN_WRAP(p_postfix) {
         ** A ':' is a method-call separator only when it TOUCHES the name that
         ** follows it (`obj:name`). A ':' followed by whitespace is the
         ** ternary's else-separator (`c ? a : b`) and is never a method call.
-        ** Before Part 24 the parser read the `a : b` in `c ? a : b` as the
+        ** The parser used to read the `a : b` in `c ? a : b` as the
         ** call `a:b(...)`, so `c ? a : b`, `c ? o.x : o.y`, `c ? f(1) : g(2)`
         ** and the chain `c ? 1 : d ? 2 : 3` were all parse errors.
         **
@@ -1036,8 +1035,8 @@ SPAN_WRAP(p_postfix) {
         **     (g)
         **     PRINT s
         ** parsed as `local s = f(g)` (Lua 5.1 itself rejects this
-        ** exact ambiguity; Lua++ accepted it silently -- Part 24
-        ** checkpoint 4). Same "a newline ends the expression"
+        ** exact ambiguity; Lua++ accepted it silently). Same "a newline
+        ** ends the expression"
         ** principle as the `)PRINT` fix above, applied to the other
         ** direction: there, a newline stopped a *following* token
         ** from being swallowed into what came before; here, one stops
@@ -1466,8 +1465,8 @@ SPAN_WRAP(p_stmt_class) {
     if (!p->cur) return n;
     strncpy(n->sval, p->cur->value, 511);
     p_advance(p);
-    /* extends Parent, or extends mod.Parent (Part 24 checkpoint 5:
-    ** cross-module inheritance -- verified against emit_class.c
+    /* extends Parent, or extends mod.Parent (cross-module inheritance --
+    ** verified against emit_class.c
     ** before assuming this alone was enough: plain metatable-based
     ** method/static inheritance and the no-own-constructor
     ** delegation path both already work with a dotted parent name

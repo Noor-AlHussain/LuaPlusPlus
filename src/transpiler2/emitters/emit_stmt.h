@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/emitters/emit_stmt.h
-** Lua++ Professional Transpiler v2 — Statement Emitter
+** Lua++ transpiler2 — Statement Emitter
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 

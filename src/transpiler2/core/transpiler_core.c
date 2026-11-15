@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/core/transpiler_core.c
-** Lua++ Professional Transpiler v2 — Core Context
+** Lua++ transpiler2 — Core Context
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 

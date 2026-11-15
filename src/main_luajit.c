@@ -795,10 +795,9 @@ static void run_repl(LuappVM *vm) {
    2 a usage error.
 
    The tree-walk interpreter is not here any more: it is part of lppdb
-   (src/main_lppdb.c), together with the checker. Part 25 checkpoint 4 replaced
-   the old flag-style options (--dump, -e, --interp, --bench, --jit, --verbose)
-   with the commands above; moved_hint() tells anyone who types an old one what
-   to type instead. */
+   (src/main_lppdb.c), together with the checker. The commands above replaced
+   the old flag-style options (--dump, -e, --interp, --bench, --jit, --verbose);
+   moved_hint() tells anyone who types an old one what to type instead. */
 
 #define PROG "lua++"
 

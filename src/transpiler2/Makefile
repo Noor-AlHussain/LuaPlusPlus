@@ -1,5 +1,5 @@
 # src/transpiler2/Makefile
-# Lua++ Professional Transpiler v2
+# Lua++ transpiler2
 # Copyright (c) 2025-2026 Noor AlHussain — MIT License
 
 CC      = gcc

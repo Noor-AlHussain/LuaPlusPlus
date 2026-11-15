@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/codegen/codegen.c
-** Lua++ Professional Transpiler v2 — Code Generator
+** Lua++ transpiler2 — Code Generator
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 

@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/emitters/emit_func.c
-** Lua++ Professional Transpiler v2 — Function Emitter
+** Lua++ transpiler2 — Function Emitter
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 
@@ -116,7 +116,7 @@ void emit_func_body(TranspilerCtx *ctx, ASTNode *node,
 ** Bytes >= 0x80 are kept as they are: LuaJIT accepts UTF-8 in
 ** identifiers, so a non-ASCII module name stays readable.
 **
-** Before Part 23 the derivation below was computed and then thrown
+** The derivation below used to be computed and then thrown
 ** away: an unconditional `if (node->sval[0]) localname = node->sval;`
 ** (commented "explicit alias" -- but the parser has no alias syntax,
 ** sval IS the module string) overwrote it, so any name containing a

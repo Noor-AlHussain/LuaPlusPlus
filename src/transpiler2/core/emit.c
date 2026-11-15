@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/core/emit.c
-** Lua++ Professional Transpiler v2 — Output Emit Buffer
+** Lua++ transpiler2 — Output Emit Buffer
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 

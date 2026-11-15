@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/core/symbol_table.c
-** Lua++ Professional Transpiler v2 — Symbol Table
+** Lua++ transpiler2 — Symbol Table
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 

@@ -1,7 +1,6 @@
 /*
 ** Lua++ Parser Header
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
-** الجزء 02 — Parser كامل
 */
 
 #ifndef LUAPP_PARSER_H

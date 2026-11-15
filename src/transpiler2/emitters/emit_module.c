@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/emitters/emit_module.c
-** Lua++ Professional Transpiler v2 — Module / File Emitter
+** Lua++ transpiler2 — Module / File Emitter
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** Emits the complete Lua file:
@@ -274,7 +274,7 @@ void emit_runtime_needed(TranspilerCtx *ctx) {
 }
 
 /* ============================================================
-   MODULE ISOLATION  (Part 24)
+   MODULE ISOLATION
 
    Every top-level declaration in a module is isolated from every
    other module and from the process's real global table: two modules
@@ -335,7 +335,7 @@ static void emit_hoisted_locals_from(TranspilerCtx *ctx, const char **names, int
 
 /* Every module's own isolated environment, falling through to the
 ** real _G for anything the module doesn't define itself. The 24
-** built-ins below are the ones a Part 24 measurement (every read
+** built-ins below are the ones a measurement (every read
 ** that missed the environment, across all 53 stdlib files) actually
 ** observed crossing the __index boundary; pre-copying them avoids
 ** that extra lookup on every read. Anything not on this list still

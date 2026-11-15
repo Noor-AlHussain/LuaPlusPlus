@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/core/ast_compat.h
-** Lua++ Professional Transpiler v2 — AST Compatibility Layer
+** Lua++ transpiler2 — AST Compatibility Layer
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
 ** The parser uses `Node` with `node->type`, `node->sval`, etc.

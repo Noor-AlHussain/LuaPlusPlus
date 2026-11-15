@@ -2,14 +2,13 @@
 ** Lua++ Lexer Header
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 **
-** الجزء 01 — Lexer كامل
-** يدعم:
+** Supports:
 **   - Case-insensitive keywords
 **   - String Interpolation f"..."
 **   - Null Safety Operators ?. ??
 **   - Pipeline Operator |>
 **   - Pattern Matching tokens
-**   - كل tokens لغة Lua++
+**   - Every token of the Lua++ language
 */
 
 #ifndef LUAPP_LEXER_H

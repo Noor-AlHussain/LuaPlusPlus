@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/emitters/emit_class.c
-** Lua++ Professional Transpiler v2 — Class / OOP Emitter
+** Lua++ transpiler2 — Class / OOP Emitter
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 
@@ -222,9 +222,9 @@ static void emit_new_constructor(TranspilerCtx *ctx,
         while (cur_name[0] && chain_len < 64) {
             ClassInfo *ci = sym_find_class(ctx->symbols, cur_name);
             if (!ci) {
-                /* Cross-module parent (Part 24 checkpoint 5): each
-                ** module is transpiled in isolation (see checkpoint
-                ** 2), so this module's symbol table only ever knows
+                /* Cross-module parent: each module is transpiled in
+                ** isolation (see MODULE ISOLATION in emit_module.c),
+                ** so this module's symbol table only ever knows
                 ** the classes it defines itself -- a dotted name like
                 ** "mod.Class" can never resolve here, in this module
                 ** or any other. Loud, not silent: without this

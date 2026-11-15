@@ -1,6 +1,6 @@
 /*
 ** src/transpiler2/core/scope.c
-** Lua++ Professional Transpiler v2 — Scope Management
+** Lua++ transpiler2 — Scope Management
 ** Copyright (c) 2025-2026 Noor AlHussain — MIT License
 */
 
