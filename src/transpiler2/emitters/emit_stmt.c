@@ -9,6 +9,7 @@
 */
 
 #include "emit_stmt.h"
+#include "lpp_str.h"
 #include "emit_expr.h"
 #include "../core/emit.h"
 #include "../core/scope.h"
@@ -362,13 +363,13 @@ void emit_for_in(TranspilerCtx *ctx, ASTNode *node) {
         ASTNode *vn = node->params;
         bool first = true;
         while (vn) {
-            if (!first) strncat(varlist, ", ", sizeof(varlist)-strlen(varlist)-1);
-            strncat(varlist, vn->sval[0] ? vn->sval : "_", sizeof(varlist)-strlen(varlist)-1);
+            if (!first) lpp_append(varlist, sizeof(varlist), ", ");
+            lpp_append(varlist, sizeof(varlist), vn->sval[0] ? vn->sval : "_");
             first = false;
             vn = vn->next;
         }
     } else {
-        strncat(varlist, var, sizeof(varlist)-strlen(varlist)-1);
+        lpp_append(varlist, sizeof(varlist), var);
     }
 
     emit_indent(ctx->buf);

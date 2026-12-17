@@ -5,6 +5,7 @@
 */
 
 #include "scope.h"
+#include "lpp_str.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,8 +124,7 @@ void scope_push(ScopeStack *s, ScopeKind kind) {
 void scope_push_class(ScopeStack *s, const char *class_name) {
     scope_push(s, SCOPE_CLASS);
     if (class_name)
-        strncpy(s->top->class_name, class_name,
-                sizeof(s->top->class_name) - 1);
+        lpp_copy(s->top->class_name, sizeof(s->top->class_name), class_name);
 }
 
 void scope_push_method(ScopeStack *s, const char *class_name,
@@ -132,11 +132,9 @@ void scope_push_method(ScopeStack *s, const char *class_name,
                         bool is_constructor) {
     scope_push(s, is_static ? SCOPE_STATIC : SCOPE_METHOD);
     if (class_name)
-        strncpy(s->top->class_name, class_name,
-                sizeof(s->top->class_name) - 1);
+        lpp_copy(s->top->class_name, sizeof(s->top->class_name), class_name);
     if (func_name)
-        strncpy(s->top->func_name, func_name,
-                sizeof(s->top->func_name) - 1);
+        lpp_copy(s->top->func_name, sizeof(s->top->func_name), func_name);
     s->top->is_static      = is_static;
     s->top->is_constructor = is_constructor;
 }
@@ -144,8 +142,7 @@ void scope_push_method(ScopeStack *s, const char *class_name,
 void scope_push_func(ScopeStack *s, const char *func_name) {
     scope_push(s, SCOPE_FUNC);
     if (func_name)
-        strncpy(s->top->func_name, func_name,
-                sizeof(s->top->func_name) - 1);
+        lpp_copy(s->top->func_name, sizeof(s->top->func_name), func_name);
 }
 
 void scope_pop(ScopeStack *s) {
@@ -164,8 +161,8 @@ VarEntry *scope_declare(ScopeStack *s, const char *name, VarKind kind) {
     if (!s->top || !name) return NULL;
     unsigned int h  = var_hash(name);
     VarEntry    *e  = calloc(1, sizeof(VarEntry));
-    strncpy(e->name,     name,                sizeof(e->name)     - 1);
-    strncpy(e->lua_name, scope_mangle(name),  sizeof(e->lua_name) - 1);
+    lpp_copy(e->name, sizeof(e->name), name);
+    lpp_copy(e->lua_name, sizeof(e->lua_name), scope_mangle(name));
     e->kind        = kind;
     e->scope_depth = s->depth;
     e->next        = s->top->vars[h];

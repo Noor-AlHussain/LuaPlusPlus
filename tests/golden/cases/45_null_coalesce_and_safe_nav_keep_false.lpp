@@ -1,0 +1,23 @@
+-- false is a value, not an absence. On the JIT backend `false ?? x` gave x and `a?.f` gave nil when the
+-- field held false (B-047); the interpreter was right and nothing was printed. 0 and "" were never
+-- affected and stay here, so every kind of value is pinned on both operators.
+var flag = false
+var cfg = { sound = false, volume = 0, name = "", enabled = true }
+var nothing = nil
+PRINT flag ?? "default"
+PRINT cfg.sound ?? true
+PRINT cfg.volume ?? 5
+PRINT cfg.name ?? "anon"
+PRINT cfg.enabled ?? false
+PRINT cfg.missing ?? "default"
+PRINT cfg.missing ?? false
+PRINT nothing ?? false
+PRINT cfg?.sound
+PRINT cfg?.volume
+PRINT cfg?.name
+PRINT cfg?.enabled
+PRINT cfg?.missing
+PRINT nothing?.sound
+PRINT cfg?.sound ?? "d"
+PRINT nothing?.sound ?? "d"
+PRINT cfg?.sound == false

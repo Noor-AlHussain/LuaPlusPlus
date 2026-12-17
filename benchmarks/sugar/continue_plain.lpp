@@ -1,0 +1,5 @@
+var s = 0
+for i = 1, 3000000 do
+    IF i % 2 != 0 THEN s = s + i END
+end
+PRINT s

@@ -12,23 +12,22 @@ Lua++, and every public method is meant to be self-explanatory from
 its name and a glance at the body. Where a namespace has a genuinely
 central "start here" class or utility, it's called out explicitly.
 
-> **Status:** 28 of the 37 files below currently run to completion
-> without a runtime error through `transpiler2` + LuaJIT — but only 7
-> of those 37 (`particle.lpp`, `ui_framework.lpp`, `input.lpp`,
-> `ecs.lpp`, `gameloop.lpp`, `scene.lpp`, `tween.lpp`) contain real
-> `assert()`-based self-checks that verify their own logic. For the
-> rest, "runs without crashing" is a much weaker guarantee than
-> "correct" — for example, `utils/string.lpp` was in the passing set
-> despite `split()` and `titleCase()` both being completely broken
+> **Status:** all 53 files below run to completion without a runtime
+> error through `transpiler2` + LuaJIT, but only 23 of them contain
+> real `assert()`-based self-checks that verify their own logic. For
+> the other 30, "runs without crashing" is a much weaker guarantee
+> than "correct" — for example, `utils/string.lpp` was in the passing
+> set despite `split()` and `titleCase()` both being completely broken
 > (dot-call instead of colon-call on the runtime `ArrayList`), simply
 > because the file had no test that exercised those two functions.
 > That specific bug is now fixed; others like it likely remain
 > undiscovered elsewhere. Run
 > `./tests/integration/run_libraries.sh build/lua++` to see current
-> crash/no-crash status for every file, and treat any example in this
-> document as more trustworthy than the stdlib source it's not
-> pointing at — every example below has been run against the real
-> compiler while writing this document.
+> crash/no-crash status for every file, and
+> `grep -L "assert(" -r src/libraries` to list the files that have no
+> self-checks. Treat any example in this document as more trustworthy
+> than the stdlib source it's not pointing at — every example below
+> has been run against the real compiler while writing this document.
 
 ---
 

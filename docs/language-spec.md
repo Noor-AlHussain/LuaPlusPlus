@@ -121,6 +121,9 @@ PRINT a ?? "default"    --> default
 var t = nil
 PRINT t?.field          --> nil  (no error, short-circuits)
 
+var off = false
+PRINT off ?? "default"  --> false  (only nil counts as missing)
+
 PRINT 16 |> sqrt         --> 4    (pipes the LHS as the first arg to RHS)
 
 PRINT 5 > 3 ? "yes" : "no"                       --> yes
@@ -130,6 +133,13 @@ PRINT IF 5 > 3 THEN "block-yes" ELSE "block-no" END --> block-yes
 `??` and `?.` both short-circuit on `nil` without raising an error —
 this is the main reason to reach for them over a manual `IF x == nil`
 check.
+
+Only `nil` counts as missing. `false ?? "default"` is `false`, and `cfg?.sound`
+is `false` when the field holds `false`. The right side of `??` is evaluated
+only when the left side is `nil`. `?.` is for fields: `obj?.method()` is read
+as a dot-call and does not stop when `obj` is nil, and `?.` on a value that is
+neither nil nor a table (a number, a `false`) is the error that `.` would give
+(see [`KNOWN_LIMITATIONS.md`](../KNOWN_LIMITATIONS.md)).
 
 **A note on `//`:** because LuaJIT targets the Lua 5.1 language
 (not Lua 5.3+, which introduced `//` as a native operator), Lua++'s

@@ -48,10 +48,14 @@ void emit_compound_assign(TranspilerCtx *ctx, ASTNode *node);
    LUA++ SPECIAL OPERATORS
    ============================================================ */
 
-/* ?? null coalescing: a ?? b  →  (a ~= nil and a or b)     */
+/* ?? null coalescing: a ?? b  →  _luapp_coalesce(a, b)
+** Only nil counts as missing: false ?? 1 is false. When b could fail
+** or run code it is guarded, so that it runs only if a is nil; the
+** three shapes are described in emit_expr.c. */
 void emit_null_coal(TranspilerCtx *ctx, ASTNode *node);
 
-/* ?. safe navigation: a?.b  →  (a ~= nil and a.b or nil)   */
+/* ?. safe navigation: a?.b  →  _luapp_nav(a).b
+** _luapp_nav(x) is x, or a table with no fields when x is nil. */
 void emit_safe_nav(TranspilerCtx *ctx, ASTNode *node);
 
 /* |> pipeline: a |> f  →  f(a)                             */
@@ -60,7 +64,8 @@ void emit_pipeline(TranspilerCtx *ctx, ASTNode *node);
 /* f"..." f-string interpolation                             */
 void emit_fstring(TranspilerCtx *ctx, ASTNode *node);
 
-/* ternary: cond ? a : b  →  (cond and a or b)              */
+/* ternary: cond ? a : b  →  (cond and a or b) when a is never false or
+** nil, otherwise a function that is called on the spot. */
 void emit_ternary(TranspilerCtx *ctx, ASTNode *node);
 
 /* ============================================================

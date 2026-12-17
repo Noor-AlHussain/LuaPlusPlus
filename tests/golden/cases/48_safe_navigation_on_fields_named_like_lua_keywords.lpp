@@ -1,0 +1,10 @@
+-- `o?.end` was emitted as `o.end`, which is not Lua: the program did not even load (B-047). The field is
+-- passed as a string now, the way `o.end` already was.
+var r = { end = 5, then = false, goto = 0 }
+var none = nil
+PRINT r?.end
+PRINT r?.then
+PRINT r?.then ?? "d"
+PRINT r?.goto
+PRINT r?.local
+PRINT none?.end

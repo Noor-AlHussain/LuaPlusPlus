@@ -1,0 +1,22 @@
+-- The right side of ?? runs only when the left side is nil, and the left side runs once. Before B-047
+-- `t[key()] ?? x` called key() twice; no form of ?? may run a side twice, or run the right side early.
+var trace = ""
+func note(tag, value)
+    trace = trace .. tag
+    return value
+end
+var t = { k = 5, f = false }
+var none = nil
+
+PRINT note("L", 1) ?? note("R", 2)
+PRINT note("L", nil) ?? note("R", 2)
+PRINT note("L", false) ?? note("R", 2)
+PRINT t.k ?? note("R", 0)
+PRINT t.missing ?? note("R", 7)
+PRINT t.f ?? note("R", 0)
+PRINT t[note("K", "k")] ?? note("R", 0)
+PRINT none ?? note("R", 9)
+PRINT t?.k ?? note("R", 0)
+PRINT t?.missing ?? note("R", 8)
+PRINT none?.k ?? note("R", 6)
+PRINT trace

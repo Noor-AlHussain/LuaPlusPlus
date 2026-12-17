@@ -1,0 +1,8 @@
+var cfg = { sound = false }
+PRINT cfg.sound ?? true
+PRINT cfg?.sound
+func greet(name)
+    return "Hello " .. name
+end
+PRINT "before"
+greet(nil)

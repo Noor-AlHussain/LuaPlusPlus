@@ -5,6 +5,7 @@
 
 #include "lexer.h"
 
+#include "lpp_str.h"
 /* ============================================================
    KEYWORD TABLE — all keywords
    Comparison is always done after converting to lowercase.
@@ -126,7 +127,7 @@ Token *token_new(TokenType type, const char *value, int line, int col) {
     t->is_interpolated = 0;
     t->space_before    = 0;
     if (value)
-        strncpy(t->value, value, 1023);
+        lpp_copy(t->value, 1024, value);
     return t;
 }
 

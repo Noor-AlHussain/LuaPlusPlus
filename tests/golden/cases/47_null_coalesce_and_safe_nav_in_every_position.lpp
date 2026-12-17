@@ -1,0 +1,51 @@
+-- ?? and ?. in every place an expression can sit: an IF condition and its ELSE, loop conditions and bounds,
+-- a ternary, an f-string, a MATCH subject, a table value, a class method, a function value and a call
+-- argument. The helpers are defined at the top of the generated file only when the program uses the
+-- operators, so a use that the scan of the program missed would call a function the file never defines.
+var cfg = { limit = 3, flag = false, label = "x", inner = { n = 2 } }
+var none = nil
+var dflt = "none"
+
+IF cfg.flag ?? true THEN PRINT "if: wrong" ELSE PRINT "if: false is kept" END
+IF none?.flag ?? false THEN PRINT "else: wrong" ELSE PRINT "else: nil falls back" END
+
+var n = 0
+WHILE n < (cfg.limit ?? 10) DO n = n + 1 END
+PRINT n
+
+var m = 0
+REPEAT m = m + 1 UNTIL m >= (cfg?.inner?.n ?? 9)
+PRINT m
+
+FOR i = 1, cfg?.inner?.n ?? 0 DO PRINT f"for {i}" END
+
+var verdict = (cfg.flag ?? true) ? "ternary: wrong" : "ternary: false is kept"
+PRINT verdict
+PRINT true ? (cfg?.label ?? "none") : "no"
+PRINT f"label={cfg?.label ?? dflt} flag={cfg.flag ?? true}"
+
+MATCH cfg?.label ?? "none"
+    CASE "x" PRINT "match: x"
+    DEFAULT PRINT "match: other"
+END
+
+var tbl = { a = cfg.flag ?? "d", b = none?.x ?? "e" }
+PRINT tbl.a
+PRINT tbl.b
+
+Class Box
+    var v = nil
+    func init(x) self.v = x end
+    func get() return self.v ?? "empty" end
+    func inner() return self?.v end
+end
+PRINT Box(false):get()
+PRINT Box(nil):get()
+PRINT Box(0):inner()
+
+var viaFunc = func() return cfg.flag ?? "d" end
+PRINT viaFunc()
+func pick(x) return x ?? "d" end
+PRINT pick(false)
+PRINT pick(nil)
+PRINT pick(cfg?.flag)

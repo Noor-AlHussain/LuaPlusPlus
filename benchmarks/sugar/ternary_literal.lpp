@@ -1,0 +1,6 @@
+var s = 0
+for i = 1, 3000000 do
+    var v = (i % 2 == 0) ? 1 : 2
+    s = s + v
+end
+PRINT s

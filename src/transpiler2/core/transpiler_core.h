@@ -141,9 +141,12 @@ typedef struct TranspilerCtx {
     int            loop_label_depth;   /* current nesting depth           */
     int            loop_label_counter; /* next id to hand out (monotonic) */
 
-    /* --- runtime injection flags ----------------------- */
+    /* --- runtime injection flags -----------------------
+    ** needs_coalesce and needs_safenav are set by scan_helper_use() and
+    ** read by emit_runtime_header(). Nothing reads the others yet: the
+    ** rest of the preamble is emitted whatever they say. */
     bool           needs_coalesce;/* emit _luapp_coalesce helper?   */
-    bool           needs_safenav; /* emit _luapp_safenav helper?    */
+    bool           needs_safenav; /* emit _luapp_nav helper?        */
     bool           needs_events;  /* emit event system helpers?     */
     bool           needs_array;   /* emit Array class?              */
     bool           needs_instanceof; /* emit instanceof helper?     */

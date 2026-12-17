@@ -5,6 +5,7 @@
 */
 
 #include "emit_stmt.h"
+#include "lpp_str.h"
 #include "emit_expr.h"
 #include "../core/emit.h"
 #include "../core/scope.h"
@@ -29,14 +30,11 @@ void emit_func_def(TranspilerCtx *ctx, ASTNode *node) {
         ASTNode *p = node->params;
         bool first  = true;
         while (p) {
-            if (!first) strncat(params, ", ",
-                                sizeof(params) - strlen(params) - 1);
+            if (!first) lpp_append(params, sizeof(params), ", ");
             if (p->type == NODE_VARARG)
-                strncat(params, "...",
-                        sizeof(params) - strlen(params) - 1);
+                lpp_append(params, sizeof(params), "...");
             else
-                strncat(params, p->sval[0] ? p->sval : "_",
-                        sizeof(params) - strlen(params) - 1);
+                lpp_append(params, sizeof(params), p->sval[0] ? p->sval : "_");
             first = false;
             p = p->next;
         }

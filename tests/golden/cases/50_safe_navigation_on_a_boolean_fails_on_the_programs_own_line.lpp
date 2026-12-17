@@ -1,0 +1,6 @@
+-- ?. looks only for nil. A false is not nil, so `cfg?.sound?.volume` indexes it, and LuaJIT refuses, as it
+-- does for `cfg.sound.volume`. The error names this file and the line of that expression, not a line of a
+-- helper. The interpreter answers nil here (KNOWN_LIMITATIONS.md), so on this program the backends differ.
+var cfg = { sound = false }
+PRINT cfg?.sound
+PRINT cfg?.sound?.volume

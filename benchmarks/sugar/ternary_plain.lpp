@@ -1,0 +1,9 @@
+var a = 1
+var b = 2
+var s = 0
+for i = 1, 3000000 do
+    var v = 0
+    IF i % 2 == 0 THEN v = a ELSE v = b END
+    s = s + v
+end
+PRINT s

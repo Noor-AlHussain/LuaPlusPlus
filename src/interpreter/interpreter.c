@@ -17,6 +17,7 @@
 */
 
 #include "interpreter.h"
+#include "lpp_str.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -309,7 +310,7 @@ void table_set(Table *t, const char *key, Value *val) {
     }
     /* new entry */
     TableEntry *ne = (TableEntry *)calloc(1, sizeof(TableEntry));
-    strncpy(ne->key, key, 255);
+    lpp_copy(ne->key, 256, key);
     ne->val        = val;
     if (val) val_retain(val);
     ne->next       = t->buckets[h];
@@ -391,7 +392,7 @@ Table *table_copy(Table *t) {
     Table *nt = table_new();
     nt->is_array  = t->is_array;
     nt->array_len = t->array_len;
-    strncpy(nt->metaname, t->metaname, 127);
+    lpp_copy(nt->metaname, 128, t->metaname);
     for (int i = 0; i < 64; i++) {
         TableEntry *e = t->buckets[i];
         while (e) {
@@ -415,8 +416,8 @@ Table *table_copy(Table *t) {
    ============================================================ */
 Class *class_new(const char *name, const char *parent) {
     Class *c = (Class *)calloc(1, sizeof(Class));
-    if (name)   strncpy(c->name,   name,   255);
-    if (parent) strncpy(c->parent, parent, 255);
+    if (name)   lpp_copy(c->name, 256, name);
+    if (parent) lpp_copy(c->parent, 256, parent);
     c->fields  = table_new();
     c->methods = table_new();
     c->statics = table_new();
@@ -463,7 +464,7 @@ Value *class_get_field(Class *c, const char *name) {
 Value *class_instantiate(Interp *it, Class *c, Value **args, int nargs) {
     /* create object table */
     Value *obj    = val_table();
-    strncpy(obj->table->metaname, c->name, 127);
+    lpp_copy(obj->table->metaname, 128, c->name);
     obj->table->meta = c;
 
     /* copy default field values from class and all parents */
@@ -500,7 +501,7 @@ Value *class_instantiate(Interp *it, Class *c, Value **args, int nargs) {
                 env_set_local(fenv, param->sval, args[i]);
             it->stack_top++;
             if (it->stack_top < LUAPP_CALL_DEPTH) {
-                strncpy(it->stack[it->stack_top].func_name, "init", 255);
+                lpp_copy(it->stack[it->stack_top].func_name, 256, "init");
                 it->stack[it->stack_top].line = ctor->func.node->line;
             }
             exec_block(it, fenv, ctor->func.node->body);
@@ -540,7 +541,7 @@ void env_set_local(Env *e, const char *name, Value *val) {
         }
     }
     if (e->count < LUAPP_MAX_VARS) {
-        strncpy(e->names[e->count], name, 255);
+        lpp_copy(e->names[e->count], 256, name);
         e->vals[e->count] = val;
         if (val) val_retain(val);
         e->count++;
@@ -610,7 +611,7 @@ void interp_smart_error(Interp *it, const char *varname,
         (int)strlen(varname) + 5, "");
     it->error      = 1;
     it->error_line = line;
-    strncpy(it->errmsg, msg, 1023);
+    lpp_copy(it->errmsg, 1024, msg);
 }
 
 void interp_error(Interp *it, const char *fmt, ...) {
@@ -835,7 +836,7 @@ static Value *call_function(Interp *it, Value *fn,
     /* push call frame */
     if (it->stack_top < LUAPP_CALL_DEPTH - 1) {
         it->stack_top++;
-        strncpy(it->stack[it->stack_top].func_name, fnode->sval, 255);
+        lpp_copy(it->stack[it->stack_top].func_name, 256, fnode->sval);
         it->stack[it->stack_top].line = fnode->line;
     }
 
@@ -1615,7 +1616,7 @@ static Value *exec_stmt(Interp *it, Env *env, Node *n) {
         case NODE_ON:
         case NODE_ONCE: {
             EventHandler *h = (EventHandler *)calloc(1, sizeof(EventHandler));
-            strncpy(h->event, n->sval, 255);
+            lpp_copy(h->event, 256, n->sval);
             h->body    = n->body;
             h->closure = env;
             h->once    = (n->type == NODE_ONCE);
@@ -1852,7 +1853,7 @@ static Value *native_string_upper(Interp *it, Value **args, int nargs) {
     (void)it;
     if (nargs < 1 || args[0]->type != VAL_STRING) return val_string("");
     char buf[2048];
-    strncpy(buf, args[0]->str.s, 2047);
+    lpp_copy(buf, 2048, args[0]->str.s);
     for (int i = 0; buf[i]; i++) buf[i] = toupper((unsigned char)buf[i]);
     return val_string(buf);
 }
@@ -1861,7 +1862,7 @@ static Value *native_string_lower(Interp *it, Value **args, int nargs) {
     (void)it;
     if (nargs < 1 || args[0]->type != VAL_STRING) return val_string("");
     char buf[2048];
-    strncpy(buf, args[0]->str.s, 2047);
+    lpp_copy(buf, 2048, args[0]->str.s);
     for (int i = 0; buf[i]; i++) buf[i] = tolower((unsigned char)buf[i]);
     return val_string(buf);
 }

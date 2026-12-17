@@ -12,6 +12,7 @@
 */
 
 #include "../core/transpiler_core.h"
+#include "lpp_str.h"
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -54,7 +55,7 @@ static ASTNode *make_number(double v, int line) {
 static ASTNode *make_string(const char *s, int line) {
     ASTNode *n  = calloc(1, sizeof(ASTNode));
     n->type     = NODE_STRING;
-    strncpy(n->sval, s ? s : "", sizeof(n->sval) - 1);
+    lpp_copy(n->sval, sizeof(n->sval), s ? s : "");
     n->line     = line;
     return n;
 }

@@ -1,0 +1,7 @@
+var o = { p = { q = 3 } }
+var s = 0
+for i = 1, 3000000 do
+    var v = o?.p?.q
+    s = s + v
+end
+PRINT s

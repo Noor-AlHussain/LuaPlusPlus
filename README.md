@@ -1,7 +1,7 @@
 # Lua++
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0--beta.2-ff69b4?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-0.1.0--beta.3-ff69b4?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license">
   <img src="https://img.shields.io/badge/backend-LuaJIT%202.1-8a2be2?style=flat-square" alt="LuaJIT">
   <img src="https://img.shields.io/badge/stdlib-included-success?style=flat-square" alt="stdlib">
@@ -10,6 +10,20 @@
 <p align="center">
   <b>A Very High Level, game-focused language that transpiles to clean Lua 5.1 and runs on LuaJIT.</b>
 </p>
+
+Lua++ compiles `.lpp` files to Lua 5.1 and runs them on a LuaJIT that is linked into the binary. It adds classes, f-strings, `?.`, `??`, `|>` and a ternary operator to Lua. It is an experimental beta, tested on Linux x86-64 only: [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) lists what does not work yet.
+
+Try it:
+
+```bash
+git clone https://github.com/Noor-AlHussain/LuaPlusPlus.git
+cd LuaPlusPlus
+make              # builds LuaJIT on the first run, then the project
+build/lua++ examples/hello_world.lpp
+build/lppdb check examples/hello_world.lpp
+```
+
+**Break it.** A slow tree-walk interpreter, `lppdb interp`, exists only to disagree with the compiler. If you find a program on which `scripts/diverge.sh prog.lpp` says the two backends differ, your name goes into the regression test: [`CHALLENGE.md`](CHALLENGE.md).
 
 ```lpp
 -- player.lpp
@@ -103,14 +117,11 @@ slower. See [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md#speed).
 
 ## Quick start
 
+The five commands at the top of this page build the project and run an example. Two more:
+
 ```bash
-git clone https://github.com/Noor-AlHussain/LuaPlusPlus.git
-cd LuaPlusPlus
-make              # builds LuaJIT (first run only), then the project
 build/lua++ eval 'PRINT "hello, world"'
-build/lua++ examples/hello_world.lpp
 build/lua++       # interactive REPL
-build/lppdb check examples/hello_world.lpp   # check a file without running it
 ```
 
 Requires a C11 compiler (GCC or Clang) and CMake ≥ 3.16. See

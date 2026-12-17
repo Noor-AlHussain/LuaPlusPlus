@@ -183,8 +183,6 @@ static void scan_node(TranspilerCtx *ctx, ASTNode *node) {
                                node->sval[0]  ? node->sval  : "",
                                node->sval2[0] ? node->sval2 : "");
             break;
-        case NODE_NULL_COAL:   ctx->needs_coalesce   = true; break;
-        case NODE_SAFE_NAV:    ctx->needs_safenav    = true; break;
         case NODE_ON:
         case NODE_EMIT:        ctx->needs_events     = true; break;
         case NODE_ARRAY_NEW:   ctx->needs_array      = true; break;
@@ -199,6 +197,34 @@ static void scan_node(TranspilerCtx *ctx, ASTNode *node) {
     scan_node(ctx, node->next);
 }
 
+/* Does the program use `??` or `?.` ANYWHERE? The generated file defines
+** _luapp_coalesce / _luapp_nav at its top only when it does, and that
+** top is written before any expression is emitted, so this has to be
+** known up front. It must therefore visit every child slot of every node
+** (scan_node above reaches only five of them, and `IF a ?? b THEN`,
+** `(a ?? b) ? x : y`, a `FOR` bound, a MATCH case or an f-string
+** interpolation all hang off the others): a missed use would leave a call
+** to a function the file never defines. Siblings are followed in a loop,
+** so a long statement list or table literal costs no stack. */
+static void scan_helper_use(TranspilerCtx *ctx, ASTNode *node) {
+    for (; node; node = node->next) {
+        if (node->type == NODE_NULL_COAL) ctx->needs_coalesce = true;
+        if (node->type == NODE_SAFE_NAV)  ctx->needs_safenav  = true;
+        scan_helper_use(ctx, node->left);
+        scan_helper_use(ctx, node->right);
+        scan_helper_use(ctx, node->cond);
+        scan_helper_use(ctx, node->body);
+        scan_helper_use(ctx, node->elsebody);
+        scan_helper_use(ctx, node->args);
+        scan_helper_use(ctx, node->params);
+        scan_helper_use(ctx, node->cases);
+        scan_helper_use(ctx, node->init);
+        scan_helper_use(ctx, node->step);
+        for (FStringSegment *seg = node->fsegs; seg; seg = seg->next)
+            scan_helper_use(ctx, seg->expr);
+    }
+}
+
 /* ============================================================
    MAIN ENTRY POINT
    ============================================================ */
@@ -210,6 +236,7 @@ char *transpiler2_run(ASTNode *ast, TranspileOpts opts) {
 
     /* Phase 1: scan for classes and runtime needs */
     scan_node(ctx, ast);
+    scan_helper_use(ctx, ast);
 
     /* Phase 2: optional optimizer pass */
     ASTNode *root = ast;
@@ -243,6 +270,7 @@ TranspileResult transpiler2_compile(ASTNode *ast, TranspileOpts opts) {
     TranspilerCtx *ctx = transpiler_ctx_create(opts);
 
     scan_node(ctx, ast);
+    scan_helper_use(ctx, ast);
 
     ASTNode *root = ast;
     if (opts.optimize) {

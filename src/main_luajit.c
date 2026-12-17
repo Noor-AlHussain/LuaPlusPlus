@@ -38,6 +38,7 @@
 */
 
 #include "../luajit/src/luapp_bridge.h"
+#include "lpp_str.h"
 #include "diag/diag.h"
 #include "version.h"
 #include "lexer/lexer.h"
@@ -629,7 +630,7 @@ static void history_record(ReplHistory *h, const char *code) {
         }
         return;
     }
-    strncpy(h->entries[h->count], code, LUAPP_HISTORY_ENTRY_MAX - 1);
+    lpp_copy(h->entries[h->count], LUAPP_HISTORY_ENTRY_MAX, code);
     h->entries[h->count][LUAPP_HISTORY_ENTRY_MAX - 1] = '\0';
     h->count++;
 }
@@ -745,7 +746,7 @@ static void run_repl(LuappVM *vm) {
                 ** recorded in history itself (it's a REPL convenience
                 ** wrapping the user's real expression, not code they'd
                 ** want to !N-replay verbatim as typed). */
-                char typebuf[4096];
+                char typebuf[4128];   /* "PRINT typeof(" + a full line + ")" */
                 snprintf(typebuf, sizeof(typebuf), "PRINT typeof(%s)",
                           line + 6);
                 vm_run(vm, typebuf);

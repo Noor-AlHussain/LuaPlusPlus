@@ -1,0 +1,19 @@
+if: false is kept
+else: nil falls back
+3
+2
+for 1
+for 2
+ternary: false is kept
+x
+label=x flag=false
+match: x
+false
+e
+false
+empty
+0
+false
+false
+d
+false

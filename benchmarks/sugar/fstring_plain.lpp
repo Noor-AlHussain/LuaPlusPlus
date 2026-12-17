@@ -1,0 +1,6 @@
+var s = 0
+for i = 1, 200000 do
+    var t = "n=" .. i
+    s = s + #t
+end
+PRINT s

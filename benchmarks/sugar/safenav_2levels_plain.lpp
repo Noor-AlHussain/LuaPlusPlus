@@ -1,0 +1,14 @@
+var o = { p = { q = 3 } }
+var s = 0
+for i = 1, 3000000 do
+    var v = 0
+    IF o != nil THEN
+        var p = o.p
+        IF p != nil THEN
+            var q = p.q
+            IF q != nil THEN v = q END
+        END
+    END
+    s = s + v
+end
+PRINT s

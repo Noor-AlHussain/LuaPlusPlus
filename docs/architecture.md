@@ -190,11 +190,15 @@ string-in/string-out API, `transpiler2_compile()` for the richer
 `TranspileResult` with errors and a source map) run the same five
 phases, defined in `core/transpiler_core.c`:
 
-1. **Scan** (`scan_node`) — walk the AST once to discover which
-   runtime helpers are actually needed (does this program use
-   `ArrayList`? f-strings? the `??` operator?) and to register class
-   names in the symbol table, so later phases don't need forward
-   declarations.
+1. **Scan** (`scan_node`, and `scan_helper_use` for the `??` and `?.`
+   helpers) — walk the AST to discover which runtime helpers are
+   actually needed (does this program use `ArrayList`? f-strings? the
+   `??` operator?) and to register class names in the symbol table, so
+   later phases don't need forward declarations. `scan_helper_use`
+   visits every child of every node, because the generated file
+   defines its `??` and `?.` helpers at the top, before any expression
+   is emitted: a use it missed would be a call to a function the file
+   never defines.
 2. **Optimize** (optional, `optimizer_run`) — constant folding and
    dead-code elimination over the AST, controlled by
    `TranspileOpts.optimize`.
@@ -202,15 +206,16 @@ phases, defined in `core/transpiler_core.c`:
    like `ArrayList`, `typeof`, event helpers). The `TranspilerCtx`
    struct has `needs_*` flags (`needs_array`, `needs_events`,
    `needs_coalesce`, ...) intended for the scan phase to selectively
-   enable only the helpers a given program actually uses, but as of
-   this writing `emit_runtime_header()` doesn't consult them yet — it
-   unconditionally emits the full preamble every time (see that
-   function's own comment: *"Currently inline_runtime emits all; this
-   is a no-op"*). `emit_runtime_needed()` is the intended future home
-   for the selective version. This means every compiled program
-   currently carries the full runtime preamble regardless of size,
-   which is harmless for correctness but is a known opportunity for
-   smaller output on trivial scripts.
+   enable only the helpers a given program actually uses. Two of them
+   are used: `needs_coalesce` and `needs_safenav` make
+   `emit_runtime_header()` write `_luapp_coalesce` and `_luapp_nav`,
+   one line each, only when the program uses `??` or `?.`. It does not
+   consult the others yet — it unconditionally emits the rest of the
+   preamble every time. `emit_runtime_needed()` is the intended future
+   home for the selective version of the rest. This means every
+   compiled program currently carries the full runtime preamble
+   regardless of size, which is harmless for correctness but is a
+   known opportunity for smaller output on trivial scripts.
 4. **Emit module** (`emit_module`) — walks the (possibly optimized)
    AST and emits the actual program body via the `emit_expr`/
    `emit_stmt`/`emit_class`/`emit_func` dispatch tables.

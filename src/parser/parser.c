@@ -8,6 +8,7 @@
 */
 
 #include "parser.h"
+#include "lpp_str.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -409,9 +410,9 @@ static void p_mangle_reserved(char *sval) {
     };
     for (int i = 0; lua_reserved[i]; i++) {
         if (strcmp(sval, lua_reserved[i]) == 0) {
-            char tmp[516];
+            char tmp[520];   /* "_lpp_" + up to 511 name bytes + NUL */
             snprintf(tmp, sizeof(tmp), "_lpp_%s", sval);
-            strncpy(sval, tmp, 511);
+            lpp_copy(sval, 512, tmp);
             return;
         }
     }
@@ -432,7 +433,7 @@ static Node *p_paramlist(Parser *p) {
         /* Accept any token as param name — keywords like 'default', 'repeat',
         ** 'in', 'local' etc. can be valid Lua++ parameter identifiers. */
         Node *param = nd(NODE_NAME, p->cur);
-        strncpy(param->sval, p->cur->value, 511);
+        lpp_copy(param->sval, 512, p->cur->value);
         p_mangle_reserved(param->sval);  /* avoid Lua reserved word conflicts */
         p_advance(p);
         span_end(p, param);
@@ -621,7 +622,7 @@ static FStringSegment *p_fstring_segs(Parser *p, Node *fnode) {
                 buf[bi] = '\0';
                 FStringSegment *seg = calloc(1, sizeof(FStringSegment));
                 seg->is_expr = 0;
-                strncpy(seg->text, buf, 511);
+                lpp_copy(seg->text, 512, buf);
                 if (!first) first = seg; else last->next = seg;
                 last = seg;
                 bi = 0;
@@ -640,7 +641,7 @@ static FStringSegment *p_fstring_segs(Parser *p, Node *fnode) {
             /* parse expression inside {} */
             FStringSegment *seg = calloc(1, sizeof(FStringSegment));
             seg->is_expr = 1;
-            strncpy(seg->text, exprbuf, 511);
+            lpp_copy(seg->text, 512, exprbuf);
             Parser *sub = parser_new(exprbuf);
             seg->expr   = p_expr(sub);
             span_clear(seg->expr);   /* parsed from a copy: its offsets mean nothing here */
@@ -656,7 +657,7 @@ static FStringSegment *p_fstring_segs(Parser *p, Node *fnode) {
         buf[bi] = '\0';
         FStringSegment *seg = calloc(1, sizeof(FStringSegment));
         seg->is_expr = 0;
-        strncpy(seg->text, buf, 511);
+        lpp_copy(seg->text, 512, buf);
         if (!first) first = seg; else last->next = seg;
     }
     (void)p;
@@ -684,19 +685,19 @@ SPAN_WRAP(p_primary) {
     if (p_check(p, TK_NUMBER)) {
         Node *n  = nd(NODE_NUMBER, tok);
         n->nval  = atof(tok->value);
-        strncpy(n->sval, tok->value, 511);
+        lpp_copy(n->sval, 512, tok->value);
         p_advance(p); return n;
     }
     /* string */
     if (p_check(p, TK_STRING)) {
         Node *n = nd(NODE_STRING, tok);
-        strncpy(n->sval, tok->value, 511);
+        lpp_copy(n->sval, 512, tok->value);
         p_advance(p); return n;
     }
     /* f-string */
     if (p_check(p, TK_FSTRING)) {
         Node *n = nd(NODE_FSTRING, tok);
-        strncpy(n->sval, tok->value, 511);
+        lpp_copy(n->sval, 512, tok->value);
         p_advance(p);
         n->fsegs = p_fstring_segs(p, n);
         return n;
@@ -708,13 +709,13 @@ SPAN_WRAP(p_primary) {
     /* self */
     if (p_check(p, TK_SELF)) {
         Node *n = nd(NODE_SELF, tok);
-        strncpy(n->sval, "self", 511);
+        lpp_copy(n->sval, 512, "self");
         p_advance(p); return n;
     }
     /* super */
     if (p_check(p, TK_SUPER)) {
         Node *n = nd(NODE_SUPER, tok);
-        strncpy(n->sval, "super", 511);
+        lpp_copy(n->sval, 512, "super");
         p_advance(p); return n;
     }
     /* Array(...) */
@@ -733,7 +734,7 @@ SPAN_WRAP(p_primary) {
         if (p_check(p, TK_LPAREN)) {
             p_advance(p);
             if (p_check(p, TK_STRING)) {
-                strncpy(n->sval, p->cur->value, 511);
+                lpp_copy(n->sval, 512, p->cur->value);
                 p_advance(p);
             }
             p_expect(p, TK_RPAREN);
@@ -744,7 +745,7 @@ SPAN_WRAP(p_primary) {
     if (p_check(p, TK_NEW)) {
         Node *n = nd(NODE_NEW, tok);
         p_advance(p);
-        if (p->cur) { strncpy(n->sval, p->cur->value, 511); p_advance(p); }
+        if (p->cur) { lpp_copy(n->sval, 512, p->cur->value); p_advance(p); }
         if (p_check(p, TK_LPAREN)) n->args = p_arglist(p);
         return n;
     }
@@ -772,7 +773,7 @@ SPAN_WRAP(p_primary) {
             ** Accept ANY token as key when next is '=' — handles keywords
             ** like  repeat=false, then=0, do=1  in table literals. */
             if (p_peek_is(p, TK_ASSIGN) && !p_check(p, TK_LBRACKET)) {
-                strncpy(field->sval, p->cur->value, 511);
+                lpp_copy(field->sval, 512, p->cur->value);
                 p_advance(p); /* key */
                 p_advance(p); /* = */
                 field->left = p_expr(p);
@@ -840,7 +841,7 @@ SPAN_WRAP(p_primary) {
         p_advance(p); /* func */
         /* anonymous func has no name */
         if (p_check(p, TK_NAME)) {
-            strncpy(n->sval, p->cur->value, 511);
+            lpp_copy(n->sval, 512, p->cur->value);
             p_advance(p);
         }
         n->params = p_paramlist(p);
@@ -853,7 +854,7 @@ SPAN_WRAP(p_primary) {
     /* name — identifier, field access, call, method call */
     if (p_check(p, TK_NAME) || p_check(p, TK_PRINT)) {
         Node *n = nd(NODE_NAME, tok);
-        strncpy(n->sval, tok->value, 511);
+        lpp_copy(n->sval, 512, tok->value);
         p_advance(p);
         return n;
     }
@@ -898,7 +899,7 @@ SPAN_WRAP(p_primary) {
             case TK_STATIC:
             case TK_TYPE: {
                 Node *n = nd(NODE_NAME, tok);
-                strncpy(n->sval, tok->value, 511);
+                lpp_copy(n->sval, 512, tok->value);
                 p_advance(p);
                 return n;
             }
@@ -953,7 +954,7 @@ SPAN_WRAP(p_postfix) {
             p_advance(p);
             if (!p->cur) break;
             Node *acc = nd(safe ? NODE_SAFE_NAV : NODE_FIELD, p->cur);
-            strncpy(acc->sval, p->cur->value, 511);
+            lpp_copy(acc->sval, 512, p->cur->value);
             acc->left = base;
             acc->off  = start_off;
             p_advance(p);
@@ -961,7 +962,7 @@ SPAN_WRAP(p_postfix) {
             /* method call  obj.method(...) -- dot call uses field access semantics */
             if (p_check(p, TK_LPAREN)) {
                 Node *call = nd(NODE_METHOD_CALL, p->cur);
-                strncpy(call->sval, acc->sval, 511);
+                lpp_copy(call->sval, 512, acc->sval);
                 call->left = base;
                 call->args = p_arglist(p);
                 call->ival = 1; /* 1 = dot-call: emit as obj.field(args) */
@@ -1007,7 +1008,7 @@ SPAN_WRAP(p_postfix) {
             if (p->cur && !p_peek_is(p, TK_LPAREN))
                 p_error(p, LPP_E_METHOD_NEEDS_PAREN, "expected '(' after method name (if this ':' is a ternary else-separator, put a space after it: c ? a : b)");
             Node *call = nd(NODE_METHOD_CALL, p->cur);
-            if (p->cur) { strncpy(call->sval, p->cur->value, 511); p_advance(p); }
+            if (p->cur) { lpp_copy(call->sval, 512, p->cur->value); p_advance(p); }
             call->left = base;
             call->args = p_arglist(p);
             call->off  = start_off;
@@ -1047,7 +1048,7 @@ SPAN_WRAP(p_postfix) {
         ** discarded the same way `("x")` is -- see emit_stmt.c). */
         if (p_check(p, TK_LPAREN) && base->line == p->cur->line) {
             Node *call = nd(NODE_CALL, p->cur);
-            strncpy(call->sval, base->sval, 511);
+            lpp_copy(call->sval, 512, base->sval);
             call->left = base;
             call->args = p_arglist(p);
             call->off  = start_off;
@@ -1060,10 +1061,10 @@ SPAN_WRAP(p_postfix) {
         if (p_check(p, TK_STRING) &&
             base->type == NODE_NAME) {
             Node *call = nd(NODE_CALL, p->cur);
-            strncpy(call->sval, base->sval, 511);
+            lpp_copy(call->sval, 512, base->sval);
             call->left = base;
             Node *arg  = nd(NODE_STRING, p->cur);
-            strncpy(arg->sval, p->cur->value, 511);
+            lpp_copy(arg->sval, 512, p->cur->value);
             p_advance(p);
             span_end(p, arg);
             call->args = arg;
@@ -1109,7 +1110,7 @@ SPAN_WRAP(p_unary) {
     if (p_check(p, TK_MINUS) || p_check(p, TK_NOT) || p_check(p, TK_HASH)) {
         Token *tok = p->cur;
         char op[8];
-        strncpy(op, tok->value, 7);
+        lpp_copy(op, 8, tok->value);
         /* nd() must run BEFORE p_advance(): p_advance() frees the
         ** token it moves away from, and nd() reads tok->line/tok->col.
         ** Building the node first was found live by ASAN as a
@@ -1117,7 +1118,7 @@ SPAN_WRAP(p_unary) {
         ** ternary in p_expr). */
         Node *n = nd(NODE_UNARY, tok);
         p_advance(p);
-        strncpy(n->op, op, 7);
+        lpp_copy(n->op, 8, op);
         n->left = p_unary(p);
         return n;
     }
@@ -1156,12 +1157,12 @@ static Node *p_binary(Parser *p, int min_prec) {
         if (prec <= min_prec) break;
         Token *op_tok = p->cur;
         char   op[8];
-        strncpy(op, op_tok->value, 7);
+        lpp_copy(op, 8, op_tok->value);
         TokenType op_type = op_tok->type;   /* capture before advancing */
         /* nd() must run before p_advance() frees op_tok — see p_unary(). */
         Node *n    = nd(NODE_BINARY, op_tok);
         p_advance(p);
-        strncpy(n->op, op, 7);
+        lpp_copy(n->op, 8, op);
         n->left    = left;
         int right_min_prec = (op_type == TK_CARET || op_type == TK_CONCAT)
                               ? prec - 1
@@ -1233,12 +1234,12 @@ SPAN_WRAP(p_stmt_var) {
         p_error(p, LPP_E_EXPECTED_VAR_NAME, is_const ? "expected constant name" : "expected variable name");
         return n;
     }
-    strncpy(n->sval, p->cur->value, 511);
+    lpp_copy(n->sval, 512, p->cur->value);
     p_advance(p);
     /* optional type hint  var x: number */
     if (p_check(p, TK_COLON)) {
         p_advance(p);
-        strncpy(n->sval2, p->cur->value, 255);
+        lpp_copy(n->sval2, 256, p->cur->value);
         p_advance(p);
     }
     if (p_match(p, TK_ASSIGN)) {
@@ -1306,7 +1307,7 @@ SPAN_WRAP(p_stmt_for) {
     p_advance(p); /* for */
     if (!p->cur) return NULL;
     char first_name[256];
-    strncpy(first_name, p->cur->value, 255);
+    lpp_copy(first_name, 256, p->cur->value);
     int fn_off = p->cur->off;                 /* span of the first loop variable's name */
     p_advance(p);
     int fn_end_off = p->last_end_off, fn_end_line = p->last_end_line, fn_end_col = p->last_end_col;
@@ -1315,7 +1316,7 @@ SPAN_WRAP(p_stmt_for) {
     if (p_check(p, TK_ASSIGN)) {
         p_advance(p);
         Node *n = nd(NODE_FOR_NUM, p->cur);
-        strncpy(n->sval, first_name, 255);
+        lpp_copy(n->sval, 256, first_name);
         n->init = p_expr(p);
         p_expect(p, TK_COMMA);
         n->cond = p_expr(p);
@@ -1332,15 +1333,15 @@ SPAN_WRAP(p_stmt_for) {
 
     /* for k, v in iter do */
     Node *n = nd(NODE_FOR_IN, p->cur);
-    strncpy(n->sval, first_name, 255);
+    lpp_copy(n->sval, 256, first_name);
     /* collect variable names */
     Node *vf = nd(NODE_NAME, p->cur);
-    strncpy(vf->sval, first_name, 255);
+    lpp_copy(vf->sval, 256, first_name);
     vf->off = fn_off; vf->end_off = fn_end_off; vf->end_line = fn_end_line; vf->end_col = fn_end_col;
     Node *vlast = vf;
     while (p_match(p, TK_COMMA) && p->cur && p->cur->type == TK_NAME) {
         Node *vn = nd(NODE_NAME, p->cur);
-        strncpy(vn->sval, p->cur->value, 255);
+        lpp_copy(vn->sval, 256, p->cur->value);
         p_advance(p);
         span_end(p, vn);
         vlast->next = vn;
@@ -1373,7 +1374,7 @@ SPAN_WRAP(p_stmt_func) {
     p_advance(p); /* func */
 
     if (!p->cur) return n;
-    strncpy(n->sval, p->cur->value, 511);
+    lpp_copy(n->sval, 512, p->cur->value);
     p_mangle_reserved(n->sval);  /* avoid Lua reserved words */
     p_advance(p);
 
@@ -1381,10 +1382,10 @@ SPAN_WRAP(p_stmt_func) {
     if (p_check(p, TK_DOT) || p_check(p, TK_COLON)) {
         n->type = NODE_METHOD_DEF;
         p_advance(p);
-        char full[512];
-        snprintf(full, 512, "%s.%s", n->sval, p->cur->value);
-        strncpy(n->sval, full, 511);
-        strncpy(n->sval2, p->cur->value, 255);
+        char full[1600];   /* 511 + '.' + 1023 + NUL: never truncated here */
+        snprintf(full, sizeof(full), "%s.%s", n->sval, p->cur->value);
+        lpp_copy(n->sval, 512, full);
+        lpp_copy(n->sval2, 256, p->cur->value);
         p_advance(p);
     }
 
@@ -1463,7 +1464,7 @@ SPAN_WRAP(p_stmt_class) {
     Node *n = nd(NODE_CLASS, p->cur);
     p_advance(p); /* class */
     if (!p->cur) return n;
-    strncpy(n->sval, p->cur->value, 511);
+    lpp_copy(n->sval, 512, p->cur->value);
     p_advance(p);
     /* extends Parent, or extends mod.Parent (cross-module inheritance --
     ** verified against emit_class.c
@@ -1476,12 +1477,12 @@ SPAN_WRAP(p_stmt_class) {
     ** module's own symbol table -- see the warning for that case in
     ** emit_new_constructor(). ) */
     if (p_match(p, TK_EXTENDS)) {
-        if (p->cur) { strncpy(n->sval2, p->cur->value, 255); p_advance(p); }
+        if (p->cur) { lpp_copy(n->sval2, 256, p->cur->value); p_advance(p); }
         while (p_check(p, TK_DOT)) {
             p_advance(p); /* . */
             if (!p->cur) break;
-            strncat(n->sval2, ".", sizeof(n->sval2) - strlen(n->sval2) - 1);
-            strncat(n->sval2, p->cur->value, sizeof(n->sval2) - strlen(n->sval2) - 1);
+            lpp_append(n->sval2, sizeof(n->sval2), ".");
+            lpp_append(n->sval2, sizeof(n->sval2), p->cur->value);
             p_advance(p);
         }
     }
@@ -1514,7 +1515,7 @@ static Node *p_enum_body(Parser *p) {
             break;
         }
         Node *m = nd(NODE_VAR_DECL, p->cur);
-        strncpy(m->sval, p->cur->value, 511);
+        lpp_copy(m->sval, 512, p->cur->value);
         p_advance(p);
         if (p_match(p, TK_ASSIGN)) {
             m->left = p_expr(p);   /* explicit value; nil means "auto-increment" */
@@ -1534,7 +1535,7 @@ SPAN_WRAP(p_stmt_enum) {
     Node *n = nd(NODE_ENUM, p->cur);
     p_advance(p); /* enum */
     if (!p->cur) return n;
-    strncpy(n->sval, p->cur->value, 511);   /* enum name */
+    lpp_copy(n->sval, 512, p->cur->value);   /* enum name */
     p_advance(p);
     n->body = p_enum_body(p);
     p_expect(p, TK_END);
@@ -1647,10 +1648,10 @@ SPAN_WRAP(p_stmt_on) {
     p_advance(p); /* on / once */
     if (p_check(p, TK_LPAREN)) {
         p_advance(p);
-        if (p->cur) { strncpy(n->sval, p->cur->value, 511); p_advance(p); }
+        if (p->cur) { lpp_copy(n->sval, 512, p->cur->value); p_advance(p); }
         p_expect(p, TK_RPAREN);
     } else if (p_check(p, TK_STRING)) {
-        strncpy(n->sval, p->cur->value, 511);
+        lpp_copy(n->sval, 512, p->cur->value);
         p_advance(p);
     }
     p_expect(p, TK_DO);
@@ -1667,11 +1668,11 @@ SPAN_WRAP(p_stmt_emit) {
     p_advance(p); /* emit */
     if (p_check(p, TK_LPAREN)) {
         p_advance(p);
-        if (p->cur) { strncpy(n->sval, p->cur->value, 511); p_advance(p); }
+        if (p->cur) { lpp_copy(n->sval, 512, p->cur->value); p_advance(p); }
         if (p_match(p, TK_COMMA)) n->args = p_expr(p);
         p_expect(p, TK_RPAREN);
     } else if (p_check(p, TK_STRING)) {
-        strncpy(n->sval, p->cur->value, 511);
+        lpp_copy(n->sval, 512, p->cur->value);
         p_advance(p);
         if (p_match(p, TK_COMMA)) n->args = p_expr(p);
     }
@@ -1718,7 +1719,7 @@ SPAN_WRAP(p_stmt_assign_or_call) {
     if (p_check(p, TK_PLUS_ASSIGN)  || p_check(p, TK_MINUS_ASSIGN) ||
         p_check(p, TK_STAR_ASSIGN)  || p_check(p, TK_SLASH_ASSIGN)) {
         Node *n = nd(NODE_COMPOUND_ASSIGN, p->cur);
-        strncpy(n->op, p->cur->value, 7);
+        lpp_copy(n->op, 8, p->cur->value);
         p_advance(p);
         n->left  = expr;
         n->right = p_expr(p);
@@ -1769,7 +1770,7 @@ SPAN_WRAP(p_stmt) {
                 p_advance(p);  /* consume 'var' */
                 Node *n = nd(NODE_STATIC_DEF, p->cur);
                 n->is_static = 1;
-                if (p->cur) { strncpy(n->sval, p->cur->value, 511); p_advance(p); }
+                if (p->cur) { lpp_copy(n->sval, 512, p->cur->value); p_advance(p); }
                 if (p_match(p, TK_ASSIGN)) {
                     n->left = p_expr(p);   /* initial value */
                 }
@@ -1796,14 +1797,14 @@ SPAN_WRAP(p_stmt) {
         case TK_GOTO: {
             Node *n = nd(NODE_GOTO, p->cur);
             p_advance(p);
-            if (p->cur) { strncpy(n->sval, p->cur->value, 511); p_advance(p); }
+            if (p->cur) { lpp_copy(n->sval, 512, p->cur->value); p_advance(p); }
             return n;
         }
         case TK_DOUBLECOLON: {
             /* ::label:: */
             p_advance(p);
             Node *n = nd(NODE_LABEL, p->cur);
-            if (p->cur) { strncpy(n->sval, p->cur->value, 511); p_advance(p); }
+            if (p->cur) { lpp_copy(n->sval, 512, p->cur->value); p_advance(p); }
             p_expect(p, TK_DOUBLECOLON);
             return n;
         }
@@ -1819,7 +1820,7 @@ SPAN_WRAP(p_stmt) {
             p_advance(p);
             if (p_check(p, TK_LPAREN)) {
                 p_advance(p);
-                if (p->cur) { strncpy(n->sval, p->cur->value, 511); p_advance(p); }
+                if (p->cur) { lpp_copy(n->sval, 512, p->cur->value); p_advance(p); }
                 p_expect(p, TK_RPAREN);
             }
             return n;
@@ -1827,7 +1828,7 @@ SPAN_WRAP(p_stmt) {
         case TK_IMPORT: {
             Node *n = nd(NODE_IMPORT, p->cur);
             p_advance(p);
-            if (p->cur) { strncpy(n->sval, p->cur->value, 511); p_advance(p); }
+            if (p->cur) { lpp_copy(n->sval, 512, p->cur->value); p_advance(p); }
             return n;
         }
         case TK_SEMICOLON: {

@@ -134,12 +134,24 @@ static int depwalk_modname_to_relpath(const char *modname,
 ** LUAPP_PATH existed -- is not itself an error (see the header
 ** comment: the name may still resolve at run time via Lua's own
 ** require()). */
+static int depwalk_join(char *out, size_t sz, const char *dir,
+                        const char *rel, const char *ext) {
+    /* "<dir>/<rel><ext>" into out. Returns 0, leaving out empty, when
+    ** it does not fit, so a path that is too long is never half-used. */
+    int n = snprintf(out, sz, "%s/%s%s", dir, rel, ext);
+    if (n < 0 || (size_t)n >= sz) {
+        if (sz) out[0] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
 static int depwalk_find_source(const char *base_dir, const char *relpath,
                                 char *out_path, size_t out_sz) {
     struct stat sb;
 
-    snprintf(out_path, out_sz, "%s/%s.lpp", base_dir, relpath);
-    if (stat(out_path, &sb) == 0 && S_ISREG(sb.st_mode)) return 1;
+    if (depwalk_join(out_path, out_sz, base_dir, relpath, ".lpp") &&
+        stat(out_path, &sb) == 0 && S_ISREG(sb.st_mode)) return 1;
 
     const char *luapp_path = getenv("LUAPP_PATH");
     if (!luapp_path || !luapp_path[0]) return 0;
@@ -154,7 +166,7 @@ static int depwalk_find_source(const char *base_dir, const char *relpath,
     for (char *dir = strtok_r(search, ":", &save); dir;
          dir = strtok_r(NULL, ":", &save)) {
         if (!dir[0]) continue;              /* skip empty entries, e.g. "::" */
-        snprintf(out_path, out_sz, "%s/%s.lpp", dir, relpath);
+        if (!depwalk_join(out_path, out_sz, dir, relpath, ".lpp")) continue;
         if (stat(out_path, &sb) == 0 && S_ISREG(sb.st_mode)) return 1;
     }
     return 0;
@@ -212,8 +224,14 @@ char *luapp_resolve_dependencies(const char *entry_file, Node *entry_ast,
     DepWalkState st;
     memset(&st, 0, sizeof(st));
     depwalk_dirname(entry_file, st.base_dir, sizeof(st.base_dir));
-    snprintf(st.build_dir, sizeof(st.build_dir), "%s/.luapp-build",
-             st.base_dir);
+    int bn = snprintf(st.build_dir, sizeof(st.build_dir), "%s/.luapp-build",
+                      st.base_dir);
+    if (bn < 0 || (size_t)bn >= sizeof(st.build_dir)) {
+        fprintf(stderr, "Module Error: project path too long: %s\n",
+                st.base_dir);
+        *out_ok = 0;
+        return NULL;
+    }
 
     st.cur_file = entry_file;
     depwalk_collect_imports(entry_ast, &st);
@@ -297,8 +315,15 @@ char *luapp_resolve_dependencies(const char *entry_file, Node *entry_ast,
         }
 
         char out_path[LUAPP_DEPWALK_MAX_PATH];
-        snprintf(out_path, sizeof(out_path), "%s/%s.lua",
-                 st.build_dir, relpath);
+        if (!depwalk_join(out_path, sizeof(out_path), st.build_dir, relpath,
+                          ".lua")) {
+            fprintf(stderr, "Module Error: path too long for module %s\n",
+                    relpath);
+            st.had_error = 1;
+            transpile_result_destroy(r);
+            node_free(ast); parser_free(p); free(src); free(relpath);
+            break;
+        }
         char out_dir[LUAPP_DEPWALK_MAX_PATH];
         depwalk_dirname(out_path, out_dir, sizeof(out_dir));
         depwalk_mkdir_p(out_dir);  /* also creates .luapp-build itself,

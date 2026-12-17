@@ -95,6 +95,28 @@ check "eval calls its code <stdin>"                      1 "=" "<stdin>:1:9"    
 # generated function tested a temp name that another expression had overwritten
 check "a ?. chain three deep gives the value (B-043)"    0 "deep" "=" -- eval 'var a = { b = { c = { d = "deep" } } } PRINT a?.b?.c?.d'
 check "?? over a ?. chain keeps the value that is there"  0 "deep" "=" -- eval 'var a = { b = { c = { d = "deep" } } } PRINT a?.b?.c?.d ?? "fallback"'
+# B-047: false is a value, not an absence. `a ~= nil and a or b` turned a false into b, and
+# `a ~= nil and a.f or nil` turned a false field into nil; neither printed a message.
+check "?? keeps a false that is there (B-047)"            0 "false" "=" -- eval 'var cfg = { sound = false } PRINT cfg.sound ?? true'
+check "?. passes a false field through (B-047)"           0 "false" "=" -- eval 'var cfg = { sound = false } PRINT cfg?.sound'
+check "?. on a field named like a Lua keyword loads (B-047)" 0 "5" "=" -- eval 'var r = { end = 5 } PRINT r?.end'
+check "t[f()] ?? x calls f once (B-047)"                  0 "1"     "=" -- eval 'var c = 0 func k() c = c + 1 return "k" end var t = { k = 5 } var x = t[k()] ?? 0 PRINT c'
+check "?? over a call keeps the value that is there"       0 "kept"  "=" -- eval 'func g() return "kept" end func h() return "other" end PRINT g() ?? h()'
+check "?? over a call falls back when the call gives nil"  0 "other" "=" -- eval 'func g() return nil end func h() return "other" end PRINT g() ?? h()'
+# ...and a generated file that calls the helpers behind ?? and ?. defines them: `lua++ run` has
+# _luapp_coalesce as a global, so only the text of `lua++ emit` shows a program that would fail on its own.
+helper_files=0; helper_undefined=""
+for f in src/libraries/*/*.lpp examples/*.lpp tests/golden/cases/*.lpp tests/integration/*.lpp tests/integration/spans/*.lpp; do
+    timeout 10 "$BIN" emit "$f" > "$WORK/em.lua" 2> /dev/null < /dev/null || continue
+    helper_files=$((helper_files + 1))
+    for h in _luapp_coalesce _luapp_nav; do
+        calls=$(grep -c "$h(" "$WORK/em.lua"); defs=$(grep -c "^local \(function \)\?$h[;(]" "$WORK/em.lua")
+        if [[ $defs -eq 0 && $calls -gt 0 ]]; then helper_undefined="$helper_undefined $f:$h"; fi
+    done
+done
+if [[ $helper_files -ge 100 && -z "$helper_undefined" ]]; then
+    ok "emit defines _luapp_coalesce / _luapp_nav in every file that calls them ($helper_files files)"
+else bad "emit defines _luapp_coalesce / _luapp_nav in every file that calls them" "files checked: $helper_files (want 100 or more)" "calls without a definition:$helper_undefined"; fi
 printf '\xef\xbb\xbfvar = 5\n' > "$WORK/bom.lpp"
 check "a BOM does not move the reported column"          1 "=" "bom.lpp:1:5"             -- run "$WORK/bom.lpp"
 printf 'PRINT 1\0PRINT 2\n' > "$WORK/nul.lpp"

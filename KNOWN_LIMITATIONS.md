@@ -48,6 +48,25 @@ $ lppdb interp dotcall.lpp
 b
 ```
 
+<!-- finding: B-048 -->
+### `obj?.method()` is not a safe call
+
+`?.` followed by `(` is read as an ordinary dot-call. It does not stop when
+`obj` is nil, and like any dot-call (the entry above) it passes no `self`. `?.`
+is for fields; test with `IF obj != nil THEN` before calling. Both backends
+stop on this program, so it is not a divergence.
+
+```lpp
+-- safecall.lpp
+var o = nil
+PRINT o?.name()
+```
+
+```
+$ lua++ run safecall.lpp
+Runtime Error: safecall.lpp:3: attempt to index local 'o' (a nil value)
+```
+
 <!-- finding: B-014 -->
 ### `tostring(obj)` on a class instance overflows the stack
 
@@ -207,10 +226,28 @@ build/lua++ run --time ternary.lpp
 build/lua++ run --time branch.lpp
 ```
 
+<!-- finding: coalesce-closure -->
+### A `??` over a call, with a right side that is not a plain value, is a function call
+
+`a ?? b` compiles to a call of a one-line helper when `b` is a literal, a name,
+`self` or `{}`. When `b` is anything else it still makes no function if `a` is
+a name, a field, an index or a `?.` chain: the helper is called with `b`
+guarded so that it runs only when `a` is nil. When `a` contains a call
+(`f() ?? g()`) and `b` is not a plain value, it compiles to a function that is
+created and called on every evaluation, the same cost as a ternary with a
+non-literal branch. Store the call in a variable first, or use `IF`.
+`benchmarks/sugar/run.sh` prints what each form costs on your machine, next to
+the plain code that does the same job (the row for `f() ?? g()` is this one).
+
+<!-- doctest: skip: prints a table of timings; run it on your machine -->
+```bash
+benchmarks/sugar/run.sh build/lua++
+```
+
 Closures created inside a hot loop, generators built on `coroutine.yield`, and
 `string.gsub`, `string.match` and `string.gmatch` are slow for the same
 reason: stock LuaJIT does not compile them. We measured this on the stock
-library; the benchmark scripts are not in the repository yet.
+library; the benchmark scripts for these are not in the repository yet.
 
 ## Checking a file
 
@@ -352,6 +389,26 @@ $ lua++ run indexing.lpp
 
 ```
 $ lppdb interp indexing.lpp
+nil
+```
+
+A `?.` on a value that is neither nil nor a table (a number, a `false`) is a
+fourth place: the interpreter answers nil, and LuaJIT raises the error that
+`.` would raise.
+
+```lpp
+-- navfalse.lpp
+var cfg = { sound = false }
+PRINT cfg?.sound?.volume
+```
+
+```
+$ lua++ run navfalse.lpp
+Runtime Error: navfalse.lpp:3: attempt to index a boolean value
+```
+
+```
+$ lppdb interp navfalse.lpp
 nil
 ```
 

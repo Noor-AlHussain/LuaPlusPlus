@@ -26,6 +26,7 @@ It runs both backends, prints what each said, and exits 1 if they differ.
 - Static members: the interpreter cannot run them.
 - `obj.method()` with a dot: the interpreter binds `self`, the JIT does not.
 - Indexing an array literal: `t[1]` is nil in the interpreter.
+- `?.` on a value that is neither nil nor a table, such as `cfg?.sound?.volume` when `sound` is `false`: the interpreter gives nil, LuaJIT raises an error.
 
 Each of them has a repro in [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md). The other kind of find, a file that `lppdb check` accepts and LuaJIT then refuses, happens often enough that it has a rate: 41 of 2,500 mutated test files (1.6%). A find of that kind counts when it is a program a person might write, not a random mutation.
 

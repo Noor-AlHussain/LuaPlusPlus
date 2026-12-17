@@ -1,0 +1,11 @@
+func get()
+    return 1
+end
+func other()
+    return 2
+end
+var s = 0
+for i = 1, 3000000 do
+    s = s + (get() ?? other())
+end
+PRINT s

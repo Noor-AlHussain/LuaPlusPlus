@@ -824,6 +824,184 @@ TEST(codegen_cross_module_extends_with_own_constructor_warns) {
     node_free(ast);
 }
 
+/* ============================================================
+   B-047: `false` IS A VALUE, NOT AN ABSENCE (?? and ?.)
+
+   `a ?? b` and `a?.f` were lowered to `a ~= nil and a or b` and
+   `a ~= nil and a.f or nil`, which turn a `false` into `b` and into
+   nil. They call two helpers now, defined once at the top of the
+   generated file; these tests pin that shape from the text (the
+   golden cases 45-49 pin the behaviour by running it).
+   ============================================================ */
+
+#include <string.h>
+
+/* The generated file from `local __MAIN__` on: the prelude's own helper
+** code is excluded, so a search for a pattern sees only the program. */
+static const char *user_part(const char *lua) {
+    const char *m = strstr(lua, "local __MAIN__");
+    return m ? m : lua;
+}
+
+static int count_of(const char *hay, const char *needle) {
+    int n = 0;
+    for (const char *p = hay; (p = strstr(p, needle)) != NULL; p += strlen(needle)) n++;
+    return n;
+}
+
+TEST(codegen_safe_nav_calls_the_helper_and_never_feeds_the_test_to_or) {
+    char *lua = compile_to_lua("var o = nil\nvar a = o?.f\n");
+    ASSERT_NOT_NULL(lua);
+    ASSERT_STR_CONTAINS(lua, "local _luapp_nav;");
+    ASSERT_STR_CONTAINS(user_part(lua), "_luapp_nav(o).f");
+    ASSERT_TRUE(strstr(user_part(lua), "~= nil and") == NULL);
+    free(lua);
+}
+
+TEST(codegen_safe_nav_chain_is_nested_calls_with_no_closure) {
+    char *lua = compile_to_lua("var a = nil\nvar d = a?.b?.c?.d\n");
+    ASSERT_NOT_NULL(lua);
+    ASSERT_STR_CONTAINS(user_part(lua),
+        "_luapp_nav(_luapp_nav(_luapp_nav(a).b).c).d");
+    ASSERT_TRUE(strstr(user_part(lua), "function()") == NULL);   /* the chain made a closure per step */
+    free(lua);
+}
+
+TEST(codegen_safe_nav_field_named_like_a_lua_keyword_is_a_string_key) {
+    /* `r?.end` used to be emitted as `r.end`: the generated Lua did not load. */
+    char *lua = compile_to_lua("var r = nil\nvar a = r?.end\nvar b = r?.goto\n");
+    ASSERT_NOT_NULL(lua);
+    ASSERT_STR_CONTAINS(user_part(lua), "_luapp_nav(r)[\"end\"]");
+    ASSERT_STR_CONTAINS(user_part(lua), "_luapp_nav(r)[\"goto\"]");
+    ASSERT_TRUE(strstr(user_part(lua), "r.end") == NULL);
+    free(lua);
+}
+
+TEST(codegen_null_coalesce_with_a_simple_default_calls_the_helper) {
+    char *lua = compile_to_lua("var a = nil\nvar b = a ?? \"d\"\nvar c = a ?? {}\nvar d = a ?? b\n");
+    ASSERT_NOT_NULL(lua);
+    ASSERT_STR_CONTAINS(lua, "local function _luapp_coalesce(");
+    ASSERT_STR_CONTAINS(user_part(lua), "_luapp_coalesce(a, \"d\")");
+    ASSERT_STR_CONTAINS(user_part(lua), "_luapp_coalesce(a, {})");
+    ASSERT_STR_CONTAINS(user_part(lua), "_luapp_coalesce(a, b)");
+    ASSERT_TRUE(strstr(user_part(lua), "~= nil and") == NULL);
+    free(lua);
+}
+
+TEST(codegen_null_coalesce_lazy_default_over_a_pure_left_makes_no_closure) {
+    /* The right side must not run when the left side has a value, so it
+    ** cannot be a plain argument: it is guarded by the left side being nil. */
+    char *lua = compile_to_lua("var t = {}\nvar b = t.x ?? compute()\n");
+    ASSERT_NOT_NULL(lua);
+    ASSERT_STR_CONTAINS(user_part(lua), "_luapp_coalesce(t.x, t.x == nil and (compute()))");
+    ASSERT_TRUE(strstr(user_part(lua), "function()") == NULL);
+    free(lua);
+}
+
+TEST(codegen_null_coalesce_over_a_safe_nav_with_a_lazy_default_makes_no_closure) {
+    /* a ?. chain over names reads fields, like a.b does: it can be read twice. */
+    char *lua = compile_to_lua("var o = nil\nvar cfg = {}\nvar a = o?.p ?? cfg.default\nvar b = o?.p?.q ?? compute()\n");
+    ASSERT_NOT_NULL(lua);
+    ASSERT_STR_CONTAINS(user_part(lua),
+        "_luapp_coalesce(_luapp_nav(o).p, _luapp_nav(o).p == nil and (cfg.default))");
+    ASSERT_TRUE(strstr(user_part(lua), "function()") == NULL);
+    free(lua);
+}
+
+TEST(codegen_null_coalesce_over_a_call_evaluates_the_call_once) {
+    char *lua = compile_to_lua("var a = get() ?? other()\nvar b = get() ?? 0\n");
+    ASSERT_NOT_NULL(lua);
+    /* a call is not pure: it may not be read twice. */
+    ASSERT_EQ_INT(count_of(user_part(lua), "get()"), 2);          /* once per ?? */
+    ASSERT_STR_CONTAINS(user_part(lua), "_luapp_coalesce(get(), 0)");
+    free(lua);
+}
+
+TEST(codegen_index_with_a_call_in_the_key_is_not_pure_for_null_coalesce) {
+    /* `t[key()] ?? x` ran key() twice, whatever the right side was. */
+    char *lua = compile_to_lua("var t = {}\nvar a = t[key()] ?? 0\nvar b = t[key()] ?? other()\n");
+    ASSERT_NOT_NULL(lua);
+    ASSERT_EQ_INT(count_of(user_part(lua), "key()"), 2);          /* once per ?? */
+    free(lua);
+}
+
+TEST(codegen_helpers_are_defined_only_when_the_program_uses_them) {
+    char *none = compile_to_lua("var a = 1\nPRINT a\n");
+    ASSERT_NOT_NULL(none);
+    ASSERT_TRUE(strstr(none, "_luapp_coalesce") == NULL);
+    ASSERT_TRUE(strstr(none, "_luapp_nav") == NULL);
+    free(none);
+
+    char *coal = compile_to_lua("var a = nil\nPRINT a ?? 1\n");
+    ASSERT_NOT_NULL(coal);
+    ASSERT_STR_CONTAINS(coal, "local function _luapp_coalesce(");
+    ASSERT_TRUE(strstr(coal, "_luapp_nav") == NULL);
+    free(coal);
+
+    char *nav = compile_to_lua("var a = nil\nPRINT a?.b\n");
+    ASSERT_NOT_NULL(nav);
+    ASSERT_STR_CONTAINS(nav, "local _luapp_nav;");
+    ASSERT_TRUE(strstr(nav, "_luapp_coalesce") == NULL);
+    free(nav);
+}
+
+TEST(codegen_helpers_are_defined_before_the_program_and_before_any_use) {
+    char *lua = compile_to_lua("var a = nil\nPRINT a ?? 1\nPRINT a?.b\n");
+    ASSERT_NOT_NULL(lua);
+    const char *def_c = strstr(lua, "local function _luapp_coalesce(");
+    const char *def_s = strstr(lua, "local _luapp_nav;");
+    const char *main  = strstr(lua, "local __MAIN__");
+    ASSERT_NOT_NULL(def_c);
+    ASSERT_NOT_NULL(def_s);
+    ASSERT_NOT_NULL(main);
+    ASSERT_TRUE(def_c < main);
+    ASSERT_TRUE(def_s < main);
+    free(lua);
+}
+
+/* The helpers are defined only if the scan of the program saw an operator,
+** and the scan runs before anything is emitted. An operator in a place the
+** scan does not visit would leave a call to a function the file never
+** defines. One operator per program, in each place an expression can sit. */
+TEST(codegen_helper_is_defined_for_an_operator_in_every_position) {
+    static const struct { const char *where, *src, *helper; } cases[] = {
+        { "IF condition",       "var a = nil\nIF a ?? true THEN PRINT 1 END\n",                      "_luapp_coalesce" },
+        { "ELSE branch",        "var a = nil\nIF a THEN PRINT 1 ELSE PRINT a ?? 2 END\n",            "_luapp_coalesce" },
+        { "WHILE condition",    "var a = nil\nWHILE a ?? false DO PRINT 1 END\n",                    "_luapp_coalesce" },
+        { "UNTIL condition",    "var a = nil\nREPEAT PRINT 1 UNTIL a ?? true\n",                     "_luapp_coalesce" },
+        { "FOR bound",          "var a = nil\nFOR i = 1, a ?? 3 DO PRINT i END\n",                   "_luapp_coalesce" },
+        { "FOR IN source",      "var a = nil\nFOR i, v IN a ?? Array(1) DO PRINT i END\n",           "_luapp_coalesce" },
+        { "ternary condition",  "var a = nil\nvar r = a?.x ? 1 : 2\n",                               "_luapp_nav"  },
+        { "ternary branch",     "var a = nil\nvar r = true ? (a ?? 1) : 2\n",                        "_luapp_coalesce" },
+        { "f-string",           "var a = nil\nPRINT f\"v={a ?? 1}\"\n",                              "_luapp_coalesce" },
+        { "MATCH subject",      "var a = nil\nMATCH a ?? 1\n    CASE 1 PRINT 1\n    DEFAULT PRINT 2\nEND\n", "_luapp_coalesce" },
+        { "MATCH case body",    "var a = nil\nMATCH 1\n    CASE 1 PRINT a ?? 1\n    DEFAULT PRINT 2\nEND\n",  "_luapp_coalesce" },
+        { "table value",        "var a = nil\nvar t = { k = a ?? 1 }\n",                             "_luapp_coalesce" },
+        { "class method",       "Class Box\n    var v = nil\n    func get() return self.v ?? 1 end\nend\n", "_luapp_coalesce" },
+        { "static method",      "Class Box\n    static var v = nil\n    static func get() return Box.v ?? 1 end\nend\n", "_luapp_coalesce" },
+        { "function value",     "var a = nil\nvar f = func() return a ?? 1 end\n",                   "_luapp_coalesce" },
+        { "call argument",      "var a = nil\nPRINT(a ?? 1)\n",                                      "_luapp_coalesce" },
+        { "method argument",    "Class B\n    func f(x) return x end\nend\nvar a = nil\nvar b = B()\nPRINT b:f(a ?? 1)\n", "_luapp_coalesce" },
+        { "index key",          "var t = {}\nvar a = nil\nPRINT t[a ?? 1]\n",                       "_luapp_coalesce" },
+        { "compound assign",    "var t = { n = 1 }\nt.n += t.n ?? 1\n",                              "_luapp_coalesce" },
+        { "event handler",      "var a = nil\nON \"ping\" DO\n    PRINT a ?? 1\nEND\n",             "_luapp_coalesce" },
+        { "safe-nav chain",     "var a = nil\nvar b = a?.b?.c\n",                                    "_luapp_nav"  },
+        { "safe-nav in f-string","var a = nil\nPRINT f\"{a?.b}\"\n",                                "_luapp_nav"  },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char *lua = compile_to_lua(cases[i].src);
+        if (!lua) { tf_fail(__FILE__, __LINE__, "did not compile: %s", cases[i].where); return; }
+        char def[64];
+        if (strcmp(cases[i].helper, "_luapp_nav") == 0) snprintf(def, sizeof def, "local _luapp_nav;");
+        else snprintf(def, sizeof def, "local function %s(", cases[i].helper);
+        if (!strstr(lua, def))
+            tf_fail(__FILE__, __LINE__, "no definition of %s for an operator in: %s", cases[i].helper, cases[i].where);
+        if (!strstr(user_part(lua), cases[i].helper))
+            tf_fail(__FILE__, __LINE__, "the program does not call %s in: %s", cases[i].helper, cases[i].where);
+        free(lua);
+    }
+}
+
 
 int main(void) {
     printf("=== transpiler2 codegen regression tests ===\n");
@@ -881,5 +1059,17 @@ int main(void) {
     RUN_TEST(codegen_unhandled_expr_kind_is_a_hard_error_not_a_silent_nil);
     RUN_TEST(codegen_unhandled_stmt_kind_warns_but_does_not_fail_compilation);
     RUN_TEST(codegen_cross_module_extends_with_own_constructor_warns);
+    /* B-047: false is a value, not an absence */
+    RUN_TEST(codegen_safe_nav_calls_the_helper_and_never_feeds_the_test_to_or);
+    RUN_TEST(codegen_safe_nav_chain_is_nested_calls_with_no_closure);
+    RUN_TEST(codegen_safe_nav_field_named_like_a_lua_keyword_is_a_string_key);
+    RUN_TEST(codegen_null_coalesce_with_a_simple_default_calls_the_helper);
+    RUN_TEST(codegen_null_coalesce_lazy_default_over_a_pure_left_makes_no_closure);
+    RUN_TEST(codegen_null_coalesce_over_a_safe_nav_with_a_lazy_default_makes_no_closure);
+    RUN_TEST(codegen_null_coalesce_over_a_call_evaluates_the_call_once);
+    RUN_TEST(codegen_index_with_a_call_in_the_key_is_not_pure_for_null_coalesce);
+    RUN_TEST(codegen_helpers_are_defined_only_when_the_program_uses_them);
+    RUN_TEST(codegen_helpers_are_defined_before_the_program_and_before_any_use);
+    RUN_TEST(codegen_helper_is_defined_for_an_operator_in_every_position);
     return TEST_REPORT();
 }

@@ -5,6 +5,7 @@
 */
 
 #include "sourcemap.h"
+#include "lpp_str.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -17,9 +18,9 @@ SourceMap *srcmap_create(const char *source_name) {
     sm->capacity  = SRCMAP_INITIAL_CAP;
     sm->max_lua_line = 0;
     if (source_name)
-        strncpy(sm->source, source_name, sizeof(sm->source) - 1);
+        lpp_copy(sm->source, sizeof(sm->source), source_name);
     else
-        strncpy(sm->source, "<unknown>", sizeof(sm->source) - 1);
+        lpp_copy(sm->source, sizeof(sm->source), "<unknown>");
     return sm;
 }
 
@@ -102,7 +103,7 @@ char *srcmap_translate_error(SourceMap *sm, const char *lua_error) {
     }
 
     /* fallback: return original error unchanged */
-    strncpy(result, lua_error, 1023);
+    lpp_copy(result, 1024, lua_error);
     result[1023] = '\0';
     return result;
 }

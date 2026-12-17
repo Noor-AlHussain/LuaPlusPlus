@@ -2,6 +2,20 @@
 
 Bugs that got past the tests of the day, with what caught them and what pins them now. This page exists because a project should show its misses, not only its checks. To add yours, see [`CHALLENGE.md`](CHALLENGE.md).
 
+## `false` came back as the default, and as nil, from `??` and `?.` (B-047)
+
+**What it did.** On the JIT backend `cfg.sound ?? true` returned `true` when `cfg.sound` was `false`, and `cfg?.sound` returned `nil`. The interpreter was right. No message was printed, so a program that kept an off switch in a table and read it back through either operator turned it on, or lost it.
+
+**What missed it.** Every suite passed on the code that had it: the unit tests, the golden tests, the run of the whole standard library, the command-line, module and documentation checks, and the sanitizer sweep. The tests written for these two operators (golden cases 08 and 44, `examples/features.lpp`, the checks in `tests/integration/run_cli.sh`) passed strings, numbers and `nil` through them, and never a `false`.
+
+**What caught it.** A review of the project in November 2026. The program that shows it is short, and `scripts/diverge.sh` reports that the backends differ.
+
+**The cause.** `a ?? b` was written as `a ~= nil and a or b`, and `a?.f` as `a ~= nil and a.f or nil`. Both end in `x and y or z`, which gives `z` whenever `y` is `false`. The forms used when the left side was not a plain name avoided that by creating and calling a function on every evaluation: correct, and slow in a loop.
+
+**What pins it now.** Golden cases 45 to 49, eleven tests of the generated Lua in `tests/unit/test_transpiler2.c`, seven checks in `tests/integration/run_cli.sh`, and seven mutants that break the fix again (`tests/lppdb/mutation_check.py`). The same code had two more mistakes, which the same tests pin: `t[key()] ?? x` called `key()` twice, and `o?.end` was emitted as `o.end`, which is not Lua, so the program did not load.
+
+**Fixed in** beta.3.
+
 ## A three-level `?.` chain returned nil (B-043)
 
 **What it did.** On the JIT backend `a?.b?.c?.d` returned `nil`, and `x?.y ?? z` returned `z` even when `x?.y` had a value. The interpreter was right. No message was printed.
@@ -14,7 +28,7 @@ Bugs that got past the tests of the day, with what caught them and what pins the
 
 **What pins it now.** Golden case `44_safe_navigation_chains_and_null_coalescing`, two checks in `tests/integration/run_cli.sh`, `examples/features.lpp`, and mutants that bring the bug back.
 
-**Fixed in** 0.1.0-beta.2.
+**Fixed in** beta.2.
 
 ## Exports named like Lua keywords all took the last value (B-044)
 
@@ -24,7 +38,7 @@ Bugs that got past the tests of the day, with what caught them and what pins the
 
 **What caught it.** Reading the code for other uses of the buffer pattern after B-043.
 
-**What pins it now.** A check in `tests/integration/run_modules.sh` and a mutant that brings it back. **Fixed in** 0.1.0-beta.2.
+**What pins it now.** A check in `tests/integration/run_modules.sh` and a mutant that brings it back. **Fixed in** beta.2.
 
 ## Two of the three shipped examples did not run (B-013)
 

@@ -12,6 +12,97 @@ a promise the project makes yet.
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] -- 2026-12-30
+
+This update fixes a bug that gave a wrong answer without any message: on the JIT backend `??` turned a
+`false` into its default, and `?.` turned a field that holds `false` into `nil` (B-047, described in
+`HALL_OF_BUGS.md`). Every earlier build has it. It also brings the build to zero compiler warnings, adds the
+benchmark of the syntax sugar, and adds the files GitHub reads for issues and pull requests.
+
+### Fixed (0.1.0-beta.3 -- `false` is a value, not an absence: `??` and `?.`, B-047)
+
+- **`cfg.sound ?? true` returned `true` when `cfg.sound` was `false`, and `cfg?.sound` returned `nil`.**
+  `lppdb interp` printed `false` for both, so `scripts/diverge.sh` said the backends differ. The cause was
+  the generated Lua: `a ~= nil and a or b` and `a ~= nil and a.f or nil` give `b` and `nil` whenever the
+  value is `false`. Now `a ?? b` is `_luapp_coalesce(a, b)` when `b` is a literal, a name, `self` or `{}`;
+  `_luapp_coalesce(a, a == nil and (b))` when `a` is a name, a field, an index or a `?.` chain (so `b` runs
+  only if `a` is nil); and a function that is created and called on every evaluation, as before, only when
+  `a` contains a call and `b` is not a plain value. And `a?.f` is `_luapp_nav(a).f`, where `_luapp_nav(x)` is `x`, or a table with no
+  fields when `x` is nil. The generated file defines the helpers at its top, one line each, only when the
+  program uses the operator, so a program that does not use `??` or `?.` is generated as before.
+  Evidence: `sh scripts/diverge.sh tests/golden/cases/45_null_coalesce_and_safe_nav_keep_false.lpp` says the
+  backends agree (it said they differ on the old build), and `lua++ emit` on it shows the helper calls.
+- **A program that got `nil` out of `o?.p?.q` because `o.p` was `false` now gets the error that `o.p.q`
+  gives.** `?.` looks only for `nil`. The error names the program's own line, because the index stays in the
+  program's code and is not hidden in a helper (golden case 50). The interpreter still answers `nil` there;
+  that is listed in `KNOWN_LIMITATIONS.md` and in the challenge's list of known divergences.
+- **`t[key()] ?? x` called `key()` twice.** An index counted as free of side effects whatever its key was,
+  and the old form read the left side twice. Golden case 46 counts the calls.
+- **`o?.end` was emitted as `o.end`, which is not Lua: the program did not load.** The field name is written
+  as `["end"]` now, as `o.end` already was (golden case 48).
+- **`?.` no longer creates a function for every evaluation, and `??` does so only when its left side contains
+  a call and its right side is not a plain value.** `benchmarks/sugar/run.sh` measures each form against the
+  hand-written code on your machine (the rows `o?.p?.q`, `o?.p?.q ?? 0` and `f() ?? g()`).
+- **The helpers are defined whenever a program calls them.** The flag that decides it is set by a walk over
+  all twelve child slots of every node. The walk that was already there (`scan_node`) reaches five of them, and
+  it skips the condition of an `IF`, `WHILE` and ternary, the `ELSE` branch, loop bounds, `MATCH` cases and
+  f-string interpolations: a program whose only `??` sat in one of those would have called a function the
+  file never defines. `lua++ run` hides that, because the VM
+  defines `_luapp_coalesce` as a global; `lua++ emit` does not.
+  Evidence: `tests/integration/run_cli.sh` emits all 106 programs of the repository and fails if one calls a
+  helper it does not define; the unit test `codegen_helper_is_defined_for_an_operator_in_every_position`
+  covers each position with one operator and fails if the walk skips any.
+- **New finding B-048: `obj?.method()` is not a safe call.** The parser reads it as a dot-call, so it does not
+  stop when `obj` is nil and passes no `self`. Listed in `KNOWN_LIMITATIONS.md` with a repro; not changed.
+
+### Added (0.1.0-beta.3 -- tests, benchmark, repository files)
+
+- **Tests for B-047.** Golden cases 45 to 50 (44 before); eleven tests of the generated Lua in
+  `tests/unit/test_transpiler2.c` (51 before); seven checks in `tests/integration/run_cli.sh` (85 before);
+  and seven rows in `tests/lppdb/mutation_check.py` that break the fix again, with two new kinds of check
+  for it, `golden` and `codegen`. The row that mutated the temporary of the old `?.` function is gone with
+  that function, and the row for the temporary of the `??` function now also fails a golden case.
+  Evidence: `MUT_ONLY=coalesce-helper,never-hands,index-key,lazy-default,helper-flags,never-defined python3 tests/lppdb/mutation_check.py`.
+- **`benchmarks/sugar/`.** Twenty programs in eleven comparisons, each a piece of syntax against the plain code that
+  does the same job, and `run.sh`, which runs each program five times with `lua++ run --time` and prints the medians as a
+  Markdown table. A pair whose two programs print different results gets no ratio. It takes a binary as an
+  argument, so the same table can be made for an older build.
+- **`.gitattributes`** marks `luajit/` as vendored, so GitHub's language bar describes the project.
+  **`.github/pull_request_template.md`** follows `CONTRIBUTING.md`, and **`submissions/README.md`** says how to
+  send a program that breaks Lua++ as a pull request. The *Divergence* issue form that `CHALLENGE.md` asks for
+  was already in `.github/ISSUE_TEMPLATE/`, and is unchanged.
+- **README:** the top of the page now says what Lua++ is, gives the five commands, and links the challenge.
+- **Docs:** `docs/language-spec.md` states that only `nil` counts as missing for `??` and `?.`;
+  `KNOWN_LIMITATIONS.md` has an entry for B-048, one for the `??` that still makes a function, and a repro for
+  `?.` on a value that is neither nil nor a table; `CHALLENGE.md` lists that last one as already known.
+
+### Changed (0.1.0-beta.3 -- the build and the docs)
+
+- **The build has no compiler warnings: 75 before, 0 now** (gcc 13.3, `-Wall -Wextra -Wno-unused-parameter`).
+  `src/lpp_str.h` has `lpp_copy` and `lpp_append`, bounded copies that always end in NUL; they replace 84 calls
+  of `strncpy` and 14 of `strncat`. Three buffers grew (`tmp[520]` and `full[1600]` in `parser.c`,
+  `typebuf[4128]` in `main_luajit.c`), `depwalk.c` has `depwalk_join` and reports `Module Error: ... path too
+  long` instead of cutting a path, and two unused functions in `emit_class.c` are gone.
+  Evidence: the build script prints `warnings=0`; the same build of the previous tree printed `warnings=75`.
+- **New finding B-046, and `lppdb check` no longer claims to list every error.** After an error `check` skips to
+  the next statement, and a stray `end` right behind the broken statement is skipped with it, so one error is
+  reported where there are two; the second shows up on the next run. `KNOWN_LIMITATIONS.md` has the entry with
+  two repros that the docs check runs, and `docs/architecture.md` and `docs/getting-started.md` say "the errors
+  it finds" where they said "every error".
+- **A module that uses both `??` and `?.` can hoist 169 names before LuaJIT's limit of 200 locals, not 171.** The
+  two helpers are two chunk-level locals. The limit of 150 names stays, and the comment in `emit_module.c` gives
+  both numbers. Evidence: a build with `NAME_LIMIT` raised to 400 and a module of N functions that uses both
+  operators: 169 load, 170 do not; with neither operator, 171 load and 172 do not.
+- **Comments and docs that described the old code now describe the new.** `emit_expr.h` still gave the old
+  `a ~= nil and a or b` lowering of `??` and `?.` (and an incomplete one of the ternary); `emit_module.c`,
+  `transpiler_core.h` and `docs/architecture.md` said that no `needs_*` flag was read, and two flags are. The
+  comments of the new code use one style (`/* ... */` with `**` on the lines between, `→` for a lowering, three
+  spaces before a comment after code), and `lpp_str.h` documents `lpp_copy` and `lpp_append` the same way.
+- **`docs/stdlib-reference.md`** said 37 files, 28 that run and 7 with an `assert`; it says 53 and 23 now, as
+  the README does (`ls src/libraries/*/*.lpp | wc -l`, and `grep -l 'assert(' src/libraries/*/*.lpp | wc -l`).
+- **Version `0.1.0-beta.3`.** `HALL_OF_BUGS.md` names the beta of a fix as `beta.2`, not as a three-part
+  number, because the version check rejects a version number that is not the current one.
+
 ## [0.1.0-beta.2] -- 2026-11-05
 
 The first public tag was `0.1.0-beta.1`. This update fixes two bugs that gave a wrong answer without any

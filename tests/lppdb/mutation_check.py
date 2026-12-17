@@ -149,11 +149,28 @@ MUTANTS = [
   '{\\"lppdiag/v1\\":', '{\\"lppDiag/v1\\":', ['report', 'reporters']),
  ('diag:a-code-is-renumbered', 'src/diag/diag.h',
   '    LPP_E_STRAY_CLOSER        = 1007', '    LPP_E_STRAY_CLOSER        = 1008', ['unit']),
- ('cli:safe-navigation-tests-another-temp', 'src/transpiler2/emitters/emit_expr.c',
-  '                 tmp, tmp,\n                 node->sval[0] ? node->sval : "nil");',
-  '                 tmp, "__t0",\n                 node->sval[0] ? node->sval : "nil");', ['cli']),
+ # B-047: `false` is a value, not an absence. (A row for the temporary of the old `?.` closure used to
+ # stand here: that closure no longer exists, `?.` is a call to _luapp_nav.)
+ ('cli:coalesce-helper-tests-truthiness', 'src/transpiler2/emitters/emit_module.c',
+  'local function _luapp_coalesce(a, b) if a ~= nil then return a end return b end',
+  'local function _luapp_coalesce(a, b) if a then return a end return b end', ['cli', 'golden']),
+ ('cli:safe-navigation-helper-never-hands-the-value-on', 'src/transpiler2/emitters/emit_module.c',
+  'function _luapp_nav(a) if a == nil then return e end return a end end',
+  'function _luapp_nav(a) if a == nil then return e end return e end end', ['cli', 'golden']),
+ ('golden:index-key-counted-as-pure-again', 'src/transpiler2/emitters/emit_expr.c',
+  'return expr_is_pure(node->left) && expr_is_pure(node->right);',
+  'return expr_is_pure(node->left);', ['cli', 'golden', 'codegen']),
+ ('golden:lazy-default-is-evaluated-early', 'src/transpiler2/emitters/emit_expr.c',
+  "            return node->body == NULL;   /* `{}` and nothing else */\n        default:\n            return false;",
+  "            return node->body == NULL;   /* `{}` and nothing else */\n        default:\n            return true;", ['golden', 'codegen']),
+ ('codegen:helper-flags-miss-conditions', 'src/transpiler2/core/transpiler_core.c',
+  "        scan_helper_use(ctx, node->cond);\n", "", ['codegen']),
+ ('codegen:helper-flags-miss-f-strings', 'src/transpiler2/core/transpiler_core.c',
+  "        for (FStringSegment *seg = node->fsegs; seg; seg = seg->next)\n            scan_helper_use(ctx, seg->expr);\n", "", ['codegen']),
+ ('cli:safe-navigation-helper-is-never-defined', 'src/transpiler2/emitters/emit_module.c',
+  "    if (ctx->needs_safenav)\n        emit_line(", "    if (0)\n        emit_line(", ['cli', 'codegen']),
  ('cli:null-coalescing-returns-another-temp', 'src/transpiler2/emitters/emit_expr.c',
-  '"else return (", tmp, tmp);', '"else return (", tmp, "__t0");', ['cli']),
+  '"else return (", tmp, tmp);', '"else return (", tmp, "__t0");', ['cli', 'golden']),
  ('modules:keyword-names-share-one-buffer-again', 'src/transpiler2/core/scope.c',
   '            if (!slot[i][0]) snprintf(slot[i], sizeof slot[i], "_kw_%s", name);\n            return slot[i];',
   '            snprintf(slot[0], sizeof slot[0], "_kw_%s", name);\n            return slot[0];', ['modules']),
@@ -225,6 +242,16 @@ def check(kind, d, mutant_id):
         return run("ln -sfn %s/luajit luajit && gcc -O1 -w -I luajit/src -I src -o /tmp/mc_lpp %s "
                    "luajit/src/libluajit.a -lpthread -lm -ldl && bash tests/integration/%s /tmp/mc_lpp"
                    % (ROOT, srcs, 'run_cli.sh' if kind == 'cli' else 'run_modules.sh'), d)
+    if kind == 'golden':   # builds lua++ from the scratch tree and runs every golden case with it
+        srcs = ("src/main_luajit.c src/depwalk.c src/diag/diag.c src/diag/diag_report.c src/lexer/lexer.c src/parser/parser.c "
+                "$(find src/transpiler2 -name '*.c' | sort)")
+        return run("ln -sfn %s/luajit luajit && gcc -O1 -w -I luajit/src -I src -o /tmp/mc_lpp_golden %s "
+                   "luajit/src/libluajit.a -lpthread -lm -ldl && bash tests/golden/run_golden.sh /tmp/mc_lpp_golden"
+                   % (ROOT, srcs), d)
+    if kind == 'codegen':  # the transpiler unit tests (the text of the generated Lua)
+        lib = ("$(find src -name '*.c' ! -name 'main*.c' | sort)")
+        return run("gcc -O0 -w -I src -I src/transpiler2 -I tests/unit tests/unit/test_transpiler2.c "
+                   "tests/unit/test_framework.c %s -o /tmp/mc_codegen -lm && /tmp/mc_codegen" % lib, d)
     raise ValueError(kind)
 
 def baseline_is_green():
@@ -235,7 +262,7 @@ def baseline_is_green():
         shutil.copytree(os.path.join(ROOT, 'src'), os.path.join(d, 'src'))
         shutil.copytree(os.path.join(ROOT, 'tests'), os.path.join(d, 'tests'))
         shutil.copy(os.path.join(ROOT, 'VERSION'), os.path.join(d, 'VERSION'))   # the tests read the version from it
-        bad = [k for k in ('spans', 'purity', 'corpus', 'unit', 'report', 'reporters', 'lppdb', 'cli', 'modules') if check(k, d, 'baseline') != 0]
+        bad = [k for k in ('spans', 'purity', 'corpus', 'unit', 'report', 'reporters', 'lppdb', 'cli', 'modules', 'golden', 'codegen') if check(k, d, 'baseline') != 0]
         if bad:
             print('baseline is RED for: %s -- fix that before trusting any mutant' % ', '.join(bad))
         return not bad

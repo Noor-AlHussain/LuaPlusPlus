@@ -5,6 +5,7 @@
 */
 
 #include "symbol_table.h"
+#include "lpp_str.h"
 #include "scope.h"   /* for scope_mangle */
 #include <stdlib.h>
 #include <string.h>
@@ -69,8 +70,8 @@ SymEntry *sym_define(SymbolTable *t, const char *name, SymKind kind) {
 
     /* create new entry */
     e = calloc(1, sizeof(SymEntry));
-    strncpy(e->sym_name,     name,                sizeof(e->sym_name)     - 1);
-    strncpy(e->lua_name, scope_mangle(name),  sizeof(e->lua_name) - 1);
+    lpp_copy(e->sym_name, sizeof(e->sym_name), name);
+    lpp_copy(e->lua_name, sizeof(e->lua_name), scope_mangle(name));
     e->sym_kind = kind;
     e->sym_type = LTYPE_UNKNOWN;
     e->next = t->entries[h];
@@ -112,16 +113,16 @@ ClassInfo *sym_register_class(SymbolTable *t, const char *name,
     while (ci) {
         if (strcmp(ci->name, name) == 0) {
             if (parent && parent[0])
-                strncpy(ci->parent, parent, sizeof(ci->parent) - 1);
+                lpp_copy(ci->parent, sizeof(ci->parent), parent);
             return ci;
         }
         ci = ci->next;
     }
 
     ci = calloc(1, sizeof(ClassInfo));
-    strncpy(ci->name, name, sizeof(ci->name) - 1);
+    lpp_copy(ci->name, sizeof(ci->name), name);
     if (parent && parent[0])
-        strncpy(ci->parent, parent, sizeof(ci->parent) - 1);
+        lpp_copy(ci->parent, sizeof(ci->parent), parent);
 
     ci->next   = t->classes;
     t->classes = ci;
@@ -130,7 +131,7 @@ ClassInfo *sym_register_class(SymbolTable *t, const char *name,
     /* also add to symbol table */
     SymEntry *e = sym_define(t, name, SYM_CLASS);
     e->sym_type = LTYPE_CLASS;
-    strncpy(e->class_name, name, sizeof(e->class_name) - 1);
+    lpp_copy(e->class_name, sizeof(e->class_name), name);
 
     return ci;
 }
@@ -159,12 +160,12 @@ bool sym_inherits_from(SymbolTable *t, const char *child,
     if (!t || !child || !ancestor) return false;
     /* walk inheritance chain up to 32 levels */
     char cur[128];
-    strncpy(cur, child, sizeof(cur) - 1);
+    lpp_copy(cur, sizeof(cur), child);
     for (int depth = 0; depth < 32; depth++) {
         ClassInfo *ci = sym_find_class(t, cur);
         if (!ci || ci->parent[0] == '\0') return false;
         if (strcmp(ci->parent, ancestor) == 0) return true;
-        strncpy(cur, ci->parent, sizeof(cur) - 1);
+        lpp_copy(cur, sizeof(cur), ci->parent);
     }
     return false;
 }

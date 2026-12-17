@@ -260,17 +260,31 @@ void emit_runtime_header(TranspilerCtx *ctx) {
     /* Event system emitted conditionally (filled in after scan) */
     /* We always emit it — minor overhead but keeps code simple */
     emit_event_system(ctx->buf);
+
+    /* The helpers behind `??` and `?.`, one line each so they cost one
+    ** line of generated Lua apiece, and only when the program uses the
+    ** operator (needs_* is set by scan_helper_use() in transpiler_core.c,
+    ** which looks at every node). _luapp_coalesce has the meaning of the
+    ** global of the same name in the VM prelude in main_luajit.c. */
+    if (ctx->needs_coalesce)
+        emit_line(ctx->buf, "local function _luapp_coalesce(a, b) if a ~= nil then return a end return b end");
+    if (ctx->needs_safenav)
+        emit_line(ctx->buf, "local _luapp_nav; do local e = {}; function _luapp_nav(a) if a == nil then return e end return a end end");
+    if (ctx->needs_coalesce || ctx->needs_safenav)
+        emit_blank(ctx->buf);
 }
 
 /* ============================================================
    EMIT RUNTIME HELPERS NEEDED
    Called after scan pass to emit only what's required.
-   (Currently inline_runtime emits all; this is a no-op.)
+   (Currently a no-op: emit_runtime_header() writes the whole preamble,
+   except the `??` and `?.` helpers, which it writes only when the
+   program uses them -- see needs_coalesce and needs_safenav.)
    ============================================================ */
 
 void emit_runtime_needed(TranspilerCtx *ctx) {
     (void)ctx;
-    /* Future: emit only specific helpers based on ctx->needs_* flags */
+    /* Future: the same for the other ctx->needs_* flags */
 }
 
 /* ============================================================
@@ -431,10 +445,11 @@ static void scan_max_refs(ASTNode *node, const char **names, int n, int *max_out
 
 /* Is it safe to hoist ALL of `names` as chunk-level locals? LuaJIT
 ** caps a function at 200 locals / 60 upvalues; the prelude above
-** already spends 29 locals. The two limits below (150 names, 50
-** upvalues) sit with real margin under the true cliffs (171 names,
-** 60 upvalues — see CHANGELOG.md for how those were measured) so
-** ordinary growth in the prelude or a module never silently erodes
+** already spends 29 locals, and 31 when a program uses both `??` and
+** `?.`. The two limits below (150 names, 50 upvalues) sit with real
+** margin under the true cliffs (171 names, or 169 when both helpers are
+** emitted; 60 upvalues — see CHANGELOG.md for how those were measured)
+** so ordinary growth in the prelude or a module never silently erodes
 ** the margin. NOTE: max_refs is exact for the upvalues hoisting
 ** ITSELF introduces (see count_refs() above); it does not model
 ** interaction with upvalues from closures already in a function for

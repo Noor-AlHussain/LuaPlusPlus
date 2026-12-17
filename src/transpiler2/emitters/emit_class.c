@@ -5,6 +5,7 @@
 */
 
 #include "emit_class.h"
+#include "lpp_str.h"
 #include "emit_expr.h"
 #include "emit_stmt.h"
 #include "../core/emit.h"
@@ -24,27 +25,6 @@ extern void emit_func_body(TranspilerCtx *ctx, ASTNode *node,
 /* ============================================================
    INTERNAL HELPERS
    ============================================================ */
-
-/* Collect all NODE_FIELD nodes from class body */
-static ASTNode *collect_fields(ASTNode *body) { /* used by emit_class_header */
-    ASTNode *cur = body;
-    while (cur) {
-        if (cur->type == NODE_FIELD) return cur;
-        cur = cur->next;
-    }
-    return NULL;
-}
-
-/* Count fields in class body */
-static int count_fields(ASTNode *body) {
-    int n = 0;
-    ASTNode *cur = body;
-    while (cur) {
-        if (cur->type == NODE_FIELD) n++;
-        cur = cur->next;
-    }
-    return n;
-}
 
 /* Find constructor (NODE_CONSTRUCTOR) in class body */
 static ASTNode *find_constructor(ASTNode *body) {
@@ -177,9 +157,8 @@ static void emit_new_constructor(TranspilerCtx *ctx,
         ASTNode *p = ctor->params;
         bool first = true;
         while (p) {
-            if (!first) strncat(params, ", ", sizeof(params) - strlen(params) - 1);
-            strncat(params, p->sval[0] ? p->sval : "_",
-                    sizeof(params) - strlen(params) - 1);
+            if (!first) lpp_append(params, sizeof(params), ", ");
+            lpp_append(params, sizeof(params), p->sval[0] ? p->sval : "_");
             first = false;
             p = p->next;
         }
@@ -217,7 +196,7 @@ static void emit_new_constructor(TranspilerCtx *ctx,
         const char *chain[64];
         int chain_len = 0;
         char cur_name[128];
-        strncpy(cur_name, parent, sizeof(cur_name) - 1);
+        lpp_copy(cur_name, sizeof(cur_name), parent);
         cur_name[sizeof(cur_name) - 1] = '\0';
         while (cur_name[0] && chain_len < 64) {
             ClassInfo *ci = sym_find_class(ctx->symbols, cur_name);
@@ -246,7 +225,7 @@ static void emit_new_constructor(TranspilerCtx *ctx,
             }
             chain[chain_len++] = ci->name;
             if (!ci->parent[0]) break;
-            strncpy(cur_name, ci->parent, sizeof(cur_name) - 1);
+            lpp_copy(cur_name, sizeof(cur_name), ci->parent);
             cur_name[sizeof(cur_name) - 1] = '\0';
         }
         for (int i = chain_len - 1; i >= 0; i--) {
@@ -312,10 +291,8 @@ static void emit_method(TranspilerCtx *ctx,
         ASTNode *p = node->params;
         bool first  = true;
         while (p) {
-            if (!first) strncat(params, ", ",
-                                sizeof(params) - strlen(params) - 1);
-            strncat(params, p->sval[0] ? p->sval : "_",
-                    sizeof(params) - strlen(params) - 1);
+            if (!first) lpp_append(params, sizeof(params), ", ");
+            lpp_append(params, sizeof(params), p->sval[0] ? p->sval : "_");
             first = false;
             p = p->next;
         }
@@ -377,10 +354,8 @@ static void emit_static(TranspilerCtx *ctx,
         ASTNode *p = node->params;
         bool first  = true;
         while (p) {
-            if (!first) strncat(params, ", ",
-                                sizeof(params) - strlen(params) - 1);
-            strncat(params, p->sval[0] ? p->sval : "_",
-                    sizeof(params) - strlen(params) - 1);
+            if (!first) lpp_append(params, sizeof(params), ", ");
+            lpp_append(params, sizeof(params), p->sval[0] ? p->sval : "_");
             first = false;
             p = p->next;
         }

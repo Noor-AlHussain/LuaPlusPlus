@@ -331,26 +331,73 @@ void emit_compound_assign(TranspilerCtx *ctx, ASTNode *node) {
 
 /* ============================================================
    NULL COALESCING  ??
-   a ?? b  →  (function() local __v = a; if __v ~= nil then return __v
-               else return b end end)()
-   Simplified when LHS is a simple name:
-   a ?? b  →  (a ~= nil and a or (b))
+
+   a ?? b is `a` when a ~= nil and `b` otherwise; `b` is evaluated only
+   when `a` is nil. `false` is a value, not an absence: `false ?? 1`
+   is `false`. The Lua idiom `a ~= nil and a or b` cannot say that (it
+   hands `b` back whenever `a` is false, B-047), so the outcome of the
+   test is never fed to `or`. Three shapes, cheapest first:
+
+     b cannot fail and has no effect (literal, name, `self`, `{}`):
+         _luapp_coalesce(A, B)
+     a is pure (names, fields, indexes, ?. : no call), b is anything:
+         _luapp_coalesce(A, A == nil and (B))      -- B runs only if A is nil
+     a is anything else (a call, a ?. chain), b is anything:
+         (function() local t = A; if t ~= nil then return t
+                     else return (B) end end)()    -- A runs once, B lazily
+
+   Only the last shape makes a closure, and only when neither of the
+   first two applies. _luapp_coalesce is defined once, at the top of
+   the generated file, when the program uses `??` (emit_runtime_header
+   in emit_module.c).
    ============================================================ */
+
+/* Can `node` be evaluated before it is known to be needed, with no
+** effect anyone could see and no way to fail? Then `a ?? node` may
+** pass it to _luapp_coalesce() as a plain argument. Reading a name or
+** `self` never raises in Lua; `{}` allocates a table nobody keeps when
+** `a` wins. Anything with a call, an operator or a field access is out:
+** it might run code, or index a nil. */
+static bool expr_is_eager_safe(ASTNode *node) {
+    if (!node) return true;
+    switch (node->type) {
+        case NODE_NUMBER:
+        case NODE_STRING:
+        case NODE_BOOL:
+        case NODE_NIL:
+        case NODE_NAME:
+        case NODE_SELF:
+            return true;
+        case NODE_TABLE:
+            return node->body == NULL;   /* `{}` and nothing else */
+        default:
+            return false;
+    }
+}
 
 void emit_null_coal(TranspilerCtx *ctx, ASTNode *node) {
     ctx->needs_coalesce = true;
 
-    /* Optimised form for pure LHS */
-    if (expr_is_pure(node->left)) {
-        emit_raw(ctx->buf, "(");
+    if (expr_is_eager_safe(node->right)) {
+        emit_raw(ctx->buf, "_luapp_coalesce(");
         emit_expr(ctx, node->left);
-        emit_raw(ctx->buf, " ~= nil and ");
+        emit_raw(ctx->buf, ", ");
+        emit_expr(ctx, node->right);
+        emit_char(ctx->buf, ')');
+    } else if (expr_is_pure(node->left)) {
+        /* `A == nil and (B)` is B when A is nil and `false` otherwise, and
+        ** _luapp_coalesce() ignores its second argument unless A is nil:
+        ** B is evaluated lazily, and a `false` in A still comes back as
+        ** `false`. A is read twice, which is harmless: it is pure. */
+        emit_raw(ctx->buf, "_luapp_coalesce(");
         emit_expr(ctx, node->left);
-        emit_raw(ctx->buf, " or (");
+        emit_raw(ctx->buf, ", ");
+        emit_expr(ctx, node->left);
+        emit_raw(ctx->buf, " == nil and (");
         emit_expr(ctx, node->right);
         emit_raw(ctx->buf, "))");
     } else {
-        /* General form: use _luapp_coal helper to avoid double eval */
+        /* General form: one evaluation of A, B only when A is nil. */
         char tmp[32];
         ctx_tmp_name(ctx, tmp, sizeof tmp);
         emit_fmt(ctx->buf, "(function() local %s = ", tmp);
@@ -364,30 +411,42 @@ void emit_null_coal(TranspilerCtx *ctx, ASTNode *node) {
 
 /* ============================================================
    SAFE NAVIGATION  ?.
-   a?.b    →  (a ~= nil and a.b or nil)
-   a?.b()  →  (a ~= nil and a:b() or nil)
+
+   a?.b is nil when a is nil and `a.b` otherwise, so a field that holds
+   `false` comes back as `false` (the old `a ~= nil and a.b or nil`
+   turned it into nil, B-047). The left side is evaluated once whatever
+   it is, and there is no closure:
+
+     a?.b        →  _luapp_nav(a).b
+     a?.b?.c     →  _luapp_nav(_luapp_nav(a).b).c
+
+   _luapp_nav(x) is `x`, or a table with no fields when x is nil, so the
+   index that follows reads nil. The index itself stays in the line of
+   the program: a `?.` on a value that cannot be indexed (a number, a
+   `false`) fails there, with the program's own line number, not inside
+   a helper. A name that is a reserved word in Lua (`o?.end`) is written
+   as ["end"], the way emit_field_access writes it.
+
+   `a?.b(args)` is not this node: the parser turns it into a dot-call
+   (KNOWN_LIMITATIONS.md). _luapp_nav is defined once, at the top of the
+   generated file, when the program uses `?.` (emit_runtime_header).
    ============================================================ */
 
 void emit_safe_nav(TranspilerCtx *ctx, ASTNode *node) {
     ctx->needs_safenav = true;
 
-    if (expr_is_pure(node->left)) {
-        emit_raw(ctx->buf, "(");
-        emit_expr(ctx, node->left);
-        emit_raw(ctx->buf, " ~= nil and ");
-        emit_expr(ctx, node->left);
-        emit_char(ctx->buf, '.');
-        emit_raw(ctx->buf, node->sval[0] ? node->sval : "nil");
-        emit_raw(ctx->buf, " or nil)");
+    emit_raw(ctx->buf, "_luapp_nav(");
+    emit_expr(ctx, node->left);
+    emit_char(ctx->buf, ')');
+    if (!node->sval[0]) {
+        emit_raw(ctx->buf, "[nil]");   /* no name: the parser does not produce this */
+    } else if (is_lua_reserved(node->sval)) {
+        emit_raw(ctx->buf, "[\"");
+        emit_raw(ctx->buf, node->sval);
+        emit_raw(ctx->buf, "\"]");
     } else {
-        char tmp[32];
-        ctx_tmp_name(ctx, tmp, sizeof tmp);
-        emit_fmt(ctx->buf, "(function() local %s = ", tmp);
-        emit_expr(ctx, node->left);
-        emit_fmt(ctx->buf, "; if %s ~= nil then return %s.%s "
-                            "else return nil end end)()",
-                 tmp, tmp,
-                 node->sval[0] ? node->sval : "nil");
+        emit_char(ctx->buf, '.');
+        emit_raw(ctx->buf, node->sval);
     }
 }
 
@@ -784,9 +843,11 @@ bool expr_is_pure(ASTNode *node) {
         case NODE_NAME:
         case NODE_SELF:
             return true;
-        case NODE_INDEX:
         case NODE_FIELD:
+        case NODE_SAFE_NAV:          /* a?.b reads a field, as a.b does */
             return expr_is_pure(node->left);
+        case NODE_INDEX:             /* the key too: `t[f()]` runs f    */
+            return expr_is_pure(node->left) && expr_is_pure(node->right);
         default:
             return false;
     }
